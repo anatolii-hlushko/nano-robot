@@ -1,6 +1,6 @@
 # Camera NanoTank build guide
 
-Last updated: 2026-12-18. Firmware version: 1.0.1.
+Last updated: 2026-12-18. Firmware version: 1.0.2.
 
 | | |
 | --- | --- |
@@ -25,7 +25,7 @@ The build has five parts:
 4. Solder the XIAO to a DRV8833 motor driver, two coreless motors and a LiPo cell.
 5. Assemble the tank, fix the antenna, and drive it from a browser.
 
-The firmware is this repo’s own `nanotank` sketch, version 1.0.1. It is a rewrite of the author’s FSBrowserPlus firmware that streams without freezing, never delays drive commands, and adds optional sound and video recording. Changes are listed in [CHANGELOG.md](../CHANGELOG.md).
+The firmware is this repo’s own `nanotank` sketch, version 1.0.2. It is a rewrite of the author’s FSBrowserPlus firmware that streams without freezing, never delays drive commands, and adds optional sound and video recording. Changes are listed in [CHANGELOG.md](../CHANGELOG.md).
 
 ## Parts and tools
 
@@ -109,7 +109,7 @@ More build footage is in the author’s bilibili clips, linked under Sources.
 
 ## Firmware
 
-The tank runs `nanotank`, this repo’s firmware, version 1.0.1. It streams the camera, drives the motors and serves the control page, which is built into the firmware: there is no filesystem upload and no library to install. The version is set in [`nanotank/version.h`](../nanotank/version.h), and [CHANGELOG.md](../CHANGELOG.md) lists what each version changed.
+The tank runs `nanotank`, this repo’s firmware, version 1.0.2. It streams the camera, drives the motors and serves the control page, which is built into the firmware: there is no filesystem upload and no library to install. The version is set in [`nanotank/version.h`](../nanotank/version.h), and [CHANGELOG.md](../CHANGELOG.md) lists what each version changed.
 
 Compared with the author’s FSBrowserPlus firmware, it keeps the camera clock and the motor PWM on separate LEDC timers driven by the same clock source, never scans for an unreachable home network, and never queues drive commands. Those three issues caused the original’s stream freezes and command lag.
 
@@ -128,7 +128,7 @@ All settings are `#define`s at the top of [`nanotank/nanotank.ino`](../nanotank/
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `AP_SSID`, `AP_PASSWORD` | `NanoTank`, `""` | The tank’s own WiFi. `""` is an open network; 8 or more characters turns on WPA2. |
+| `AP_SSID`, `AP_PASSWORD` | `NanoTank`, `nanotank` | The tank’s own WiFi. Change the password: 8 or more characters (WPA2), or `""` for an open network. |
 | `AP_CHANNEL` | 6 | WiFi channel 1-13. Try another if the video stutters. |
 | `HOSTNAME` | `xiaonanotank` | mDNS and OTA name |
 | `HOME_SSID`, `HOME_PASSWORD` | `""` | Optional: also join your home WiFi. Turned off at boot if that network is not found. |
@@ -137,20 +137,20 @@ All settings are `#define`s at the top of [`nanotank/nanotank.ino`](../nanotank/
 | `FAILSAFE_MS` | 500 | Stop the motors when no command arrives for this long |
 | `STREAM_MAX_FPS` | 20 | Video frame cap, leaving WiFi airtime for drive commands |
 | `ENABLE_MIC`, `MIC_GAIN` | 1, 4 | Build in sound from the microphone, and its digital boost |
-| `ENABLE_OTA`, `OTA_PASSWORD` | 1, `""` | Firmware updates over WiFi |
+| `ENABLE_OTA`, `OTA_PASSWORD` | 1, `nanotank` | Firmware updates over WiFi, protected by this password. Change it. |
 
 ### Flash
 
 1. Open `nanotank/nanotank.ino`.
 2. Select Tools > Board > XIAO_ESP32S3 and set Tools > PSRAM to OPI PSRAM, which the camera needs. Any partition scheme works.
 3. Press Upload. If the port does not show up, hold BOOT while you plug in USB, then release.
-4. Later updates can go over WiFi: join the tank’s network and pick the `xiaonanotank` network port under Tools > Port.
+4. Later updates can go over WiFi: join the tank’s network and pick the `xiaonanotank` network port under Tools > Port. Arduino IDE asks for `OTA_PASSWORD`.
 
 At boot the Serial Monitor (115200 baud) prints the firmware version and the tank’s address.
 
 ## Driving the tank
 
-Join the tank’s WiFi network, `NanoTank` (open by default), and open `http://192.168.4.1/`. Phones usually open the page by themselves as a captive portal. For sound and recording, open it in Safari or Chrome instead of that pop-up window. If `HOME_SSID` is set and the tank joined your router, `http://xiaonanotank.local/` works from your home network too.
+Join the tank’s WiFi network, `NanoTank` (password `nanotank` unless you changed `AP_PASSWORD`), and open `http://192.168.4.1/`. Phones usually open the page by themselves as a captive portal. For sound and recording, open it in Safari or Chrome instead of that pop-up window. If `HOME_SSID` is set and the tank joined your router, `http://xiaonanotank.local/` works from your home network too.
 
 The page has five parts:
 
@@ -191,6 +191,10 @@ The defaults are 320 × 240 at quality 14, capped at 20 fps, which streams smoot
 | Tank drains while stored | Turn the power switch off. |
 
 The author’s list of next ideas included a power switch and sound streaming from the built-in microphone, which this build now has. The rest: photos to the microSD card, speed, terrain handling, autofocus, and visual or speech AI.
+
+## License
+
+This guide and its photos are licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). The guide is adapted from [Camera NanoTank](https://www.instructables.com/Camera-NanoTank/) by 陳亮 (moononournation), and the photos are by Anatolii Hlushko. The firmware is MIT-licensed, and the print files are CC BY-NC-SA ([details](../README.md#license)).
 
 ## Sources
 

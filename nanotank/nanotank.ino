@@ -18,7 +18,7 @@
 
 // The tank's own WiFi network.
 #define AP_SSID "NanoTank"
-#define AP_PASSWORD ""  // "" = open network; 8+ characters = WPA2
+#define AP_PASSWORD "nanotank"  // change it: 8+ characters = WPA2; "" = open network
 #define AP_CHANNEL 6    // 1-13; pick a quiet channel if the video stutters
 #define HOSTNAME "xiaonanotank"
 
@@ -47,7 +47,7 @@
 
 // Firmware updates over WiFi from Arduino IDE (Tools > Port > network port).
 #define ENABLE_OTA 1
-#define OTA_PASSWORD ""       // set one if the network is open
+#define OTA_PASSWORD "nanotank"  // change it: needed to flash new firmware over WiFi
 
 // ---------- End of settings ----------
 

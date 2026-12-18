@@ -81,10 +81,10 @@ def embed_images(page: str) -> str:
 def link_repo_files(page: str) -> str:
     """Points ../path links (files in this repo) to GitHub."""
     def repl(m):
-        path = m.group(1)
+        path, anchor = m.group(1), m.group(2) or ""
         kind = "tree" if path.endswith("/") else "blob"
-        return f'href="{REPO_URL}/{kind}/{BRANCH}/{path.rstrip("/")}"'
-    return re.sub(r'href="\.\./([^"#]+)"', repl, page)
+        return f'href="{REPO_URL}/{kind}/{BRANCH}/{path.rstrip("/")}{anchor}"'
+    return re.sub(r'href="\.\./([^"#]+)(#[^"]*)?"', repl, page)
 
 
 def main():

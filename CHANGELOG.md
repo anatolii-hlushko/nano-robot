@@ -4,6 +4,12 @@ All notable changes to the NanoTank firmware (`nanotank/`) are listed here.
 Versions follow [semantic versioning](https://semver.org/). The firmware
 version lives in `nanotank/version.h`.
 
+## 1.0.2 - 2026-12-18
+
+- The tank's WiFi network and over-the-WiFi firmware updates now have a
+  default password, `nanotank` (`AP_PASSWORD`, `OTA_PASSWORD`), so the
+  tank is no longer open to anyone nearby. Change both before building.
+
 ## 1.0.1 - 2026-12-17
 
 - Fix: the camera failed to start, so there was no video. The motor PWM

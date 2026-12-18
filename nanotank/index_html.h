@@ -13,7 +13,7 @@ static const char INDEX_HTML[] = R"rawliteral(<!doctype html>
 html,body{margin:0;height:100%;background:#111;color:#ddd;font:14px system-ui,sans-serif;-webkit-user-select:none;user-select:none}
 main{display:flex;flex-direction:column;height:100%;gap:8px;padding:8px}
 #view{position:relative;flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;background:#000;border-radius:8px;overflow:hidden}
-#video{max-width:100%;max-height:100%;object-fit:contain}
+.vid{max-width:100%;max-height:100%;object-fit:contain}
 #chips{position:absolute;top:6px;left:6px;display:flex;gap:6px}
 .chip{background:#000a;padding:3px 8px;border-radius:10px;font-size:12px}
 .chip b{display:inline-block;width:8px;height:8px;border-radius:50%;background:#c33;margin-right:5px}
@@ -30,22 +30,27 @@ button.on{background:#b22;border-color:#d44;color:#fff}
 input[type=range]{flex:1}
 details{width:100%;background:#1b1b1b;border-radius:8px;padding:6px 10px}
 summary{cursor:pointer;padding:4px 0}
+#diagPanel{padding:0;background:none}
+#diagPanel[open]{display:grid;gap:8px}
 #settings{display:grid;gap:8px;padding:6px 0}
 select,button{background:#2a2a2a;color:#ddd;border:1px solid #444;border-radius:6px;padding:4px 6px}
 .hint{color:#888;font-size:12px}
+#meterBox{width:48px;height:8px;background:#2a2a2a;border-radius:4px;overflow:hidden;flex:none}
+#meter{width:0;height:100%;background:#4a7;transition:width .1s}
 @media (orientation:landscape){main{flex-direction:row}#side{width:280px;overflow-y:auto}#pad{width:min(40vh,240px)}}
 </style>
 </head>
 <body>
 <main>
   <div id="view">
-    <canvas id="video" width="320" height="240"></canvas>
+    <canvas id="video" class="vid" width="320" height="240"></canvas>
+    <img id="videoImg" class="vid" alt="" hidden>
     <div id="chips"><span class="chip" id="linkChip"><b></b>control</span><span class="chip" id="camChip"></span><span class="chip" id="fpsChip"></span><span class="chip rec" id="recChip" hidden></span></div>
   </div>
   <div id="side">
     <div id="pad"><div id="knob"></div></div>
     <label class="row">Speed <input id="speed" type="range" min="20" max="100" value="70"><span id="speedVal"></span></label>
-    <div class="row" id="soundRow" hidden><button id="sound">Sound: off</button><input id="volume" type="range" min="0" max="300" value="100" title="Volume"></div>
+    <div class="row" id="soundRow" hidden><button id="sound">Sound: off</button><div id="meterBox" title="Sound level"><div id="meter"></div></div><input id="volume" type="range" min="0" max="300" value="100" title="Volume"></div>
     <div class="row"><button id="rec">Record</button><span class="hint" id="recHint">Saves a video file on this device. Turn Sound on to include audio.</span></div>
     <div class="hint">Drag the pad, or use W A S D / arrow keys. Tap the video to reconnect it.</div>
     <details>
@@ -68,6 +73,15 @@ select,button{background:#2a2a2a;color:#ddd;border:1px solid #444;border-radius:
         <label class="row">Flip <input data-key="vflip" type="checkbox"></label>
         <button id="reset">Reset camera settings</button>
         <div class="hint" id="version"></div>
+        <details id="diagPanel">
+          <summary>Diagnostics</summary>
+          <div class="hint" id="diag"></div>
+          <div id="micTestRow" hidden>
+            <button id="micTest">Test microphone (1 s)</button>
+            <div class="hint" id="micTestResult"></div>
+            <audio id="micTestAudio" controls hidden></audio>
+          </div>
+        </details>
       </div>
     </details>
   </div>
@@ -122,6 +136,7 @@ async function decodeJpeg(blob) {
 async function showJpeg(bytes) {
   lastFrameAt = performance.now();
   frameCount++;
+  connFrames++;
   if (decoding) { pendingJpeg = bytes; return; }
   decoding = true;
   while (bytes) {
@@ -138,12 +153,35 @@ async function showJpeg(bytes) {
   }
   decoding = false;
 }
+// If this browser cannot read the stream from a script (no frame on two tries
+// while the camera works), the page falls back to the browser's own MJPEG
+// display in an <img>. Video then works everywhere; only recording is lost.
+const videoImg = $('#videoImg');
+let imgMode = false, readerFails = 0, connFrames = 0, cameraOk = false;
+function useImgFallback() {
+  imgMode = true;
+  if (videoCtl) { const c = videoCtl; videoCtl = null; c.abort(); }
+  canvas.hidden = true;
+  videoImg.hidden = false;
+  videoImg.src = `http://${host}:81/stream?t=${Date.now()}`;
+  $('#fpsChip').textContent = 'basic video';
+  recBtn.disabled = true;
+  $('#recHint').textContent = 'Recording is not available in this browser.';
+}
+videoImg.onerror = () => { if (imgMode) setTimeout(() => { videoImg.src = `http://${host}:81/stream?t=${Date.now()}`; }, 1000); };
+function readerFailed() {
+  if (cameraOk && ++readerFails >= 2) useImgFallback();
+  else startVideo();
+}
 async function startVideo() {
+  if (imgMode) return;
   if (videoCtl) videoCtl.abort();
   const ctl = videoCtl = new AbortController();
   lastFrameAt = performance.now();
+  connFrames = 0;
   try {
-    const res = await fetch(`http://${host}:81/stream`, { signal: ctl.signal, cache: 'no-store' });
+    const res = await fetch(`http://${host}:81/raw`, { signal: ctl.signal, cache: 'no-store' });
+    if (!res.body || !res.body.getReader) throw new Error('no stream reader');
     const reader = res.body.getReader();
     let buf = new Uint8Array(0);
     for (;;) {
@@ -151,17 +189,22 @@ async function startVideo() {
       if (done) break;
       buf = takeFrames(join(buf, value));
     }
-  } catch (e) { /* aborted or dropped */ }
-  if (videoCtl === ctl) setTimeout(() => { if (videoCtl === ctl) startVideo(); }, 1000);
+  } catch (e) { /* aborted, dropped or unsupported */ }
+  if (videoCtl === ctl) setTimeout(() => { if (videoCtl === ctl) (connFrames ? startVideo() : readerFailed()); }, 1000);
 }
 // Once a second: show fps, and reconnect if no frame came for 4 seconds.
 setInterval(() => {
-  $('#fpsChip').textContent = frameCount + ' fps';
+  if (!imgMode) {
+    $('#fpsChip').textContent = frameCount + ' fps';
+    if (performance.now() - lastFrameAt > 4000) (connFrames ? startVideo() : readerFailed());
+  }
   frameCount = 0;
-  if (performance.now() - lastFrameAt > 4000) startVideo();
   if (recorder) $('#recChip').textContent = 'REC ' + clock((Date.now() - recStart) / 1000);
 }, 1000);
-$('#view').onclick = startVideo;
+$('#view').onclick = () => {
+  if (imgMode) videoImg.src = `http://${host}:81/stream?t=${Date.now()}`;
+  else { readerFails = 0; startVideo(); }
+};
 
 // ---- Drive link ----
 let ws;
@@ -253,17 +296,24 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { hel
 // ---- Sound (off until the user turns it on) ----
 // Sound path: chunks -> mix -> gain (volume) -> speakers
 //                          \-> recDest (recording, unaffected by volume)
-let micRate = 0, soundOn = false, actx, mix, gain, recDest, audioWs, playAt = 0;
+let micRate = 0, soundOn = false, actx, mix, gain, recDest, audioCtl = null, playAt = 0;
 const soundBtn = $('#sound'), volume = $('#volume');
 volume.value = localStorage.volume || 100;
 volume.oninput = () => { localStorage.volume = volume.value; if (gain) gain.gain.value = volume.value / 100; };
 
+let audioPackets = 0;
+const meter = $('#meter');
 function playChunk(buf) {
   const pcm = new Int16Array(buf);
   if (!pcm.length) return;
+  audioPackets++;
+  let peak = 0;
+  for (let i = 0; i < pcm.length; i++) { const v = Math.abs(pcm[i]); if (v > peak) peak = v; }
+  meter.style.width = Math.min(100, Math.sqrt(peak / 32768) * 100) + '%';  // sqrt: quiet sounds still show
   const now = actx.currentTime;
-  if (playAt > now + 0.4) return;               // too far behind: drop rather than lag
-  if (playAt < now + 0.02) playAt = now + 0.08; // (re)start with a small buffer
+  // A 150 ms buffer absorbs WiFi jitter; past 0.6 s behind, drop rather than lag.
+  if (playAt > now + 0.6) return;
+  if (playAt < now + 0.01) playAt = now + 0.15;
   const b = actx.createBuffer(1, pcm.length, micRate);
   const ch = b.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
@@ -273,13 +323,26 @@ function playChunk(buf) {
   src.start(playAt);
   playAt += b.duration;
 }
-function openAudio() {
-  const sock = new WebSocket(`ws://${location.host}/audio`);
-  sock.binaryType = 'arraybuffer';
-  sock.onmessage = e => playChunk(e.data);
-  sock.onclose = () => { if (soundOn && audioWs === sock) setTimeout(openAudio, 1000); };
-  sock.onerror = () => sock.close();
-  audioWs = sock;
+// Sound is a plain HTTP stream on port 82 (raw 16-bit PCM), read the same
+// way as the video. Network chunks can split a sample in two, so an odd
+// trailing byte is carried over to the next chunk.
+async function openAudio() {
+  if (audioCtl) audioCtl.abort();
+  const ctl = audioCtl = new AbortController();
+  try {
+    const res = await fetch(`http://${host}:82/pcm`, { signal: ctl.signal, cache: 'no-store' });
+    const reader = res.body.getReader();
+    let carry = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      let bytes = join(carry, value);
+      const even = bytes.length & ~1;
+      carry = bytes.slice(even);
+      if (even) playChunk(bytes.slice(0, even).buffer);
+    }
+  } catch (e) { /* stopped or dropped */ }
+  if (soundOn && audioCtl === ctl) setTimeout(() => { if (soundOn && audioCtl === ctl) openAudio(); }, 1000);
 }
 // Audio must start from a tap or click, so this runs from button handlers.
 function audioGraph() {
@@ -305,7 +368,7 @@ function setSound(on) {
     playAt = 0;
     openAudio();
   } else {
-    if (audioWs) audioWs.close();
+    if (audioCtl) { const c = audioCtl; audioCtl = null; c.abort(); }
     // A recording keeps the audio clock running (silent) so it stays in sync.
     if (actx && !recorder) actx.suspend();
   }
@@ -390,10 +453,26 @@ recBtn.onclick = () => {
 // ---- Camera settings ----
 const sensors = { 0x26: 'OV2640', 0x3660: 'OV3660', 0x5640: 'OV5640' };
 function applyStatus(s) {
-  if (s.mic) { micRate = s.mic; $('#soundRow').hidden = false; }
-  else $('#recHint').textContent = 'Saves a video file on this device.';
+  if (s.mic) { micRate = s.mic; $('#soundRow').hidden = false; $('#micTestRow').hidden = false; }
+  else if (!imgMode) $('#recHint').textContent = 'Saves a video file on this device.';
   if (s.version) $('#version').textContent = 'Firmware ' + s.version;
-  if (!s.ready) { $('#camChip').textContent = 'no camera'; return; }
+  cameraOk = !!s.ready;
+  if (s.grabs !== undefined) {
+    $('#diag').textContent = `Camera frames sent: ${s.grabs}, failed grabs: ${s.grabFails}. ` +
+      `Video viewer: ${s.viewer ? 'connected' : 'none'}. PSRAM: ${(s.psram / 1048576).toFixed(1)} MB. ` +
+      `Free memory: ${Math.round(s.heap / 1024)} KB. Video mode: ${imgMode ? 'basic' : 'full'}.`;
+    if (s.mic) {
+      $('#diag').textContent += ` Microphone: ${s.micRunning ? 'running' : 'off'}, listener ${s.micListener ? 'connected' : 'none'}, packets sent ${s.micChunks}` +
+        ` (failed sends ${s.micSendFails}, failed starts ${s.micStartFails}, failed reads ${s.micReadFails},` +
+        ` last error ${s.micErr}), loudest ${Math.round(s.micPeak / 327.67)}%.` +
+        ` Packets received here: ${audioPackets}. Audio ${actx ? actx.state : 'not started'}.`;
+    }
+  }
+  if (!s.ready) {
+    $('#camChip').textContent = 'camera failed' + (s.error ? ': ' + s.error : '');
+    $('#camChip').classList.add('rec');
+    return;
+  }
   $('#camChip').textContent = sensors[s.pid] || 'camera';
   const fs = $('[data-key=framesize]');
   if (!fs.options.length) for (const [v, label] of s.sizes) fs.add(new Option(label, v));
@@ -419,6 +498,28 @@ $('#reset').onclick = () => {
   if (!confirm('Reset all camera settings and restart the tank?')) return;
   fetch('/control?var=reset').finally(() => setTimeout(() => location.reload(), 5000));
 };
+
+// One-second microphone test, straight from the tank (no WebSocket involved).
+$('#micTest').onclick = () => {
+  const out = $('#micTestResult'), player = $('#micTestAudio');
+  if (soundOn) setSound(false);  // the test needs the microphone to itself
+  out.textContent = 'Recording 1 second…';
+  player.hidden = true;
+  setTimeout(() => fetch('/mictest').then(r => r.json()).then(t => {
+    if (!t.ok) { out.textContent = 'Microphone test failed: ' + (t.error || 'no samples'); return; }
+    out.textContent = `Samples: ${t.samples}. Raw min ${t.rawMin}, max ${t.rawMax}, mean ${t.rawMean}. ` +
+      `Loudest after gain: ${Math.round(t.peak / 327.67)}%. ` +
+      (t.rawMin === t.rawMax ? 'The microphone sent a flat signal: no sound reaches the chip.' : 'Press play to listen.');
+    player.src = '/mic.wav?t=' + Date.now();
+    player.hidden = false;
+  }).catch(() => { out.textContent = 'Microphone test failed: no answer from the tank'; }), 300);
+};
+
+// Diagnostics stay closed by default, and refresh only while they are open.
+const settingsPanel = $('details'), diagPanel = $('#diagPanel');
+settingsPanel.addEventListener('toggle', () => { if (settingsPanel.open) loadStatus(); });
+diagPanel.addEventListener('toggle', () => { if (diagPanel.open) loadStatus(); });
+setInterval(() => { if (settingsPanel.open && diagPanel.open) loadStatus(); }, 3000);
 
 connect();
 loadStatus();

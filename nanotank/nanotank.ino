@@ -6,7 +6,7 @@
     Control page:  http://192.168.4.1/          (or http://<HOSTNAME>.local/)
     Video stream:  http://192.168.4.1:81/stream
     Drive:         WebSocket ws://192.168.4.1/ws, text "left,right", -255..255
-    Sound:         WebSocket ws://192.168.4.1/audio, 16-bit mono PCM (optional)
+    Sound:         http://192.168.4.1:82/pcm, raw 16-bit mono PCM (optional)
 
   Arduino IDE settings (Tools menu):
     Board: XIAO_ESP32S3    PSRAM: OPI PSRAM    Partition scheme: any
@@ -74,7 +74,7 @@ static void wifiSetup() {
   WiFi.persistent(false);
   bool useHome = strlen(HOME_SSID) > 0;
   WiFi.mode(useHome ? WIFI_AP_STA : WIFI_AP);
-  WiFi.softAP(AP_SSID, strlen(AP_PASSWORD) >= 8 ? AP_PASSWORD : nullptr, AP_CHANNEL, 0, 2);
+  WiFi.softAP(AP_SSID, strlen(AP_PASSWORD) >= 8 ? AP_PASSWORD : nullptr, AP_CHANNEL, 0, 4);
 
   if (useHome) {
     WiFi.begin(HOME_SSID, HOME_PASSWORD);
@@ -100,8 +100,10 @@ static void wifiSetup() {
 void setup() {
   Serial.begin(115200);
   Serial.println("NanoTank firmware " FIRMWARE_VERSION);
-  motorsSetup();
+  // Camera first, so its clock is set up before anything else touches LEDC.
+  // The DRV8833's inputs have pull-downs, so the motors stay off meanwhile.
   if (!cameraSetup()) Serial.println("Running without camera");
+  motorsSetup();
   wifiSetup();
 
 #if ENABLE_OTA

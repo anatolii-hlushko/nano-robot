@@ -5,4 +5,4 @@
 //   MINOR: new features
 //   PATCH: fixes
 // Update CHANGELOG.md in the repository root whenever this changes.
-#define FIRMWARE_VERSION "1.0.0"
+#define FIRMWARE_VERSION "1.0.1"

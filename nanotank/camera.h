@@ -48,6 +48,7 @@ static const CamSetting CAM_SETTINGS[] = {
 
 static Preferences camPrefs;
 static bool cameraReady = false;
+static esp_err_t cameraError = ESP_OK;  // reported on the page when the camera fails
 
 static bool cameraApply(const char *key, int value, bool save) {
   sensor_t *s = esp_camera_sensor_get();
@@ -103,7 +104,8 @@ static bool cameraSetup() {
 
   esp_err_t err = esp_camera_init(&c);
   if (err != ESP_OK) {
-    Serial.printf("Camera init failed: 0x%x\n", err);
+    cameraError = err;
+    Serial.printf("Camera init failed: 0x%x (%s)\n", err, esp_err_to_name(err));
     return false;
   }
 
@@ -124,7 +126,7 @@ static bool cameraSetup() {
 // Current settings plus the frame size list, as JSON for the UI.
 static size_t cameraStatusJson(char *out, size_t len) {
   sensor_t *s = esp_camera_sensor_get();
-  if (!s) return snprintf(out, len, "{\"ready\":false}");
+  if (!s || !cameraReady) return snprintf(out, len, "{\"ready\":false,\"error\":\"0x%x %s\"}", cameraError, esp_err_to_name(cameraError));
   const camera_status_t &st = s->status;
   int n = snprintf(out, len,
                    "{\"ready\":true,\"pid\":%u,\"framesize\":%u,\"quality\":%u,\"brightness\":%d,"

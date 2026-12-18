@@ -2,11 +2,15 @@
 #include <Arduino.h>
 #include "pins.h"
 
-// Motor PWM uses LEDC channels 0-3, which land on timers 0-1.
-// The camera clock (XCLK) is moved to channel 7 / timer 3 in camera.h.
-// The camera driver configures LEDC behind Arduino's back, so if both used
-// the defaults (channel 0 / timer 0), every motor command would rewrite the
-// camera clock and freeze the video.
+// Motor PWM uses LEDC channels 0-3 on timer 0. The camera clock (XCLK) uses
+// channel 7 / timer 3 (camera.h). The camera driver configures LEDC behind
+// Arduino's back, so the two must never share a timer or channel: if they
+// did, every motor command would rewrite the camera clock.
+//
+// On the ESP32-S3 every LEDC timer shares ONE clock source. The camera driver
+// picks the 80 MHz APB clock for its 20 MHz XCLK, while Arduino defaults to
+// the XTAL clock. Mixing them makes the driver refuse the second timer
+// ("timer clock conflict"), so the motors are put on APB too.
 #define MOTOR_PWM_BITS 8
 #define MOTOR_PWM_MAX 255
 
@@ -52,10 +56,22 @@ static void motorsSetup() {
   motorLock = xSemaphoreCreateMutex();
   pinMode(MOTOR_EN_PIN, OUTPUT);
   digitalWrite(MOTOR_EN_PIN, HIGH);
-  ledcAttachChannel(MOTOR_L_A_PIN, MOTOR_PWM_FREQ, MOTOR_PWM_BITS, 0);
-  ledcAttachChannel(MOTOR_L_B_PIN, MOTOR_PWM_FREQ, MOTOR_PWM_BITS, 1);
-  ledcAttachChannel(MOTOR_R_A_PIN, MOTOR_PWM_FREQ, MOTOR_PWM_BITS, 2);
-  ledcAttachChannel(MOTOR_R_B_PIN, MOTOR_PWM_FREQ, MOTOR_PWM_BITS, 3);
+  // APB first (what the camera's XCLK uses); the others only as fallbacks
+  // in case a different camera driver picked another clock.
+  const uint8_t pins[4] = { MOTOR_L_A_PIN, MOTOR_L_B_PIN, MOTOR_R_A_PIN, MOTOR_R_B_PIN };
+  const ledc_clk_cfg_t clocks[] = { LEDC_USE_APB_CLK, LEDC_USE_XTAL_CLK, LEDC_AUTO_CLK };
+  bool ok = false;
+  for (ledc_clk_cfg_t clk : clocks) {
+    ledcSetClockSource(clk);
+    uint8_t attached = 0;
+    while (attached < 4 && ledcAttachChannel(pins[attached], MOTOR_PWM_FREQ, MOTOR_PWM_BITS, attached)) attached++;
+    if (attached == 4) {
+      ok = true;
+      break;
+    }
+    while (attached) ledcDetach(pins[--attached]);  // undo, try the next clock
+  }
+  if (!ok) Serial.println("Motor PWM failed to start: the tank cannot drive");
   motorsDrive(0, 0);
 }
 

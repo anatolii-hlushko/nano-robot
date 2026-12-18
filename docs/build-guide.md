@@ -1,6 +1,6 @@
 # Camera NanoTank build guide
 
-Last updated: 2026-12-17. Firmware version: 1.0.0.
+Last updated: 2026-12-17. Firmware version: 1.0.1.
 
 ## Overview
 
@@ -16,7 +16,7 @@ The build has five parts:
 4. Solder the XIAO to a DRV8833 motor driver, two coreless motors and a LiPo cell.
 5. Assemble the tank, fix the antenna, and drive it from a browser.
 
-The firmware is this repo’s own `nanotank` sketch, version 1.0.0. It is a rewrite of the author’s FSBrowserPlus firmware that streams without freezing, never delays drive commands, and adds optional sound and video recording. Changes are listed in [CHANGELOG.md](../CHANGELOG.md).
+The firmware is this repo’s own `nanotank` sketch, version 1.0.1. It is a rewrite of the author’s FSBrowserPlus firmware that streams without freezing, never delays drive commands, and adds optional sound and video recording. Changes are listed in [CHANGELOG.md](../CHANGELOG.md).
 
 ## Parts and tools
 
@@ -96,9 +96,9 @@ More build footage is in the author’s bilibili clips, linked under Sources.
 
 ## Firmware
 
-The tank runs `nanotank`, this repo’s firmware, version 1.0.0. It streams the camera, drives the motors and serves the control page, which is built into the firmware: there is no filesystem upload and no library to install. The version is set in [`nanotank/version.h`](../nanotank/version.h), and [CHANGELOG.md](../CHANGELOG.md) lists what each version changed.
+The tank runs `nanotank`, this repo’s firmware, version 1.0.1. It streams the camera, drives the motors and serves the control page, which is built into the firmware: there is no filesystem upload and no library to install. The version is set in [`nanotank/version.h`](../nanotank/version.h), and [CHANGELOG.md](../CHANGELOG.md) lists what each version changed.
 
-Compared with the author’s FSBrowserPlus firmware, it keeps the camera clock and the motor PWM on separate LEDC timers, never scans for an unreachable home network, and never queues drive commands. Those three issues caused the original’s stream freezes and command lag.
+Compared with the author’s FSBrowserPlus firmware, it keeps the camera clock and the motor PWM on separate LEDC timers driven by the same clock source, never scans for an unreachable home network, and never queues drive commands. Those three issues caused the original’s stream freezes and command lag.
 
 ### Tools
 
@@ -141,7 +141,7 @@ Join the tank’s WiFi network, `NanoTank` (open by default), and open `http://1
 
 The page has five parts:
 
-- **Video:** starts by itself. The chips on the video show the drive link (green when connected), the camera sensor and the frame rate. Tap the video to reconnect it; it also reconnects by itself after 4 seconds without frames.
+- **Video:** starts by itself. The chips on the video show the drive link (green when connected), the camera sensor and the frame rate. Tap the video to reconnect it; it also reconnects by itself after 4 seconds without frames. If the browser cannot read the stream, the page switches to basic video: the picture still shows, but recording is off.
 - **Drive pad:** drag up to drive forward and down to reverse, and lean left or right to steer. Dragging sideways near the middle spins the tank in place. W A S D and the arrow keys work on a computer. The Speed slider caps the top speed. Releasing the pad stops the tank, and the tank stops by itself 0.5 s after commands stop arriving.
 - **Sound:** off by default. The Sound button starts the microphone and the volume slider sets playback level. The microphone only runs while someone is listening. On iPhone, the mute switch silences the page.
 - **Record:** saves a video file on the phone or computer showing the page: MP4 in Safari and recent Chrome, WebM elsewhere. It includes sound while Sound is on. The tank itself does no extra work while recording.
@@ -152,24 +152,27 @@ The defaults are 320 × 240 at quality 14, capped at 20 fps, which streams smoot
 | Address | What it does |
 | --- | --- |
 | `/` | Control page |
-| `:81/stream` | MJPEG video. One viewer at a time; the newest one takes over. |
+| `:81/stream` | MJPEG video, viewable directly in a browser. One viewer at a time; the newest one takes over. |
+| `:81/raw` | The same frames as a plain byte stream, read by the page so it can record |
 | `/ws` | Drive WebSocket. Text `left,right`, each -255 to 255. |
-| `/audio` | Sound WebSocket. 16 kHz, 16-bit mono PCM. |
+| `:82/pcm` | Sound: raw 16 kHz, 16-bit mono PCM. One listener at a time; the newest one takes over. |
 | `/status` | Camera settings, firmware version and microphone rate, as JSON |
+| `/mictest`, `/mic.wav` | Records one second from the microphone and reports its raw numbers; `/mic.wav` plays that clip |
 | `/control?var=<setting>&val=<n>` | Changes one camera setting. `var=reset` clears them all and restarts. |
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| No video, or the camera chip says “no camera” | Set Tools > PSRAM to OPI PSRAM and flash again. Check that the camera ribbon is seated. |
+| No video, or the camera chip says “camera failed” | The chip shows the camera’s error code, and the Serial Monitor prints it at boot. First unplug both USB and the LiPo for a few seconds: the sensor has no reset pin, so only a power cut resets it. Set Tools > PSRAM to OPI PSRAM, check that the camera board is pressed fully onto its connector, and flash again. |
+| Camera chip shows the sensor name but the video stays black | Open Camera settings, then Diagnostics, and read the diagnostics line. “Failed grabs” rising means the camera is not producing frames; “Video viewer: none” means the stream never connected. Open `http://192.168.4.1:81/stream` directly to see the camera without the page. |
 | Video stutters or drops | Lower the resolution or raise the quality number. Try another `AP_CHANNEL`. Glue the antenna in the middle or fit the T-shape antenna. |
 | Drive feels delayed | Keep `HOME_SSID` empty unless that network is in range, and stay close to the tank. |
 | Tank does not move at low speed | Raise `MOTOR_MIN_DUTY`. |
 | A track runs backwards | Set `LEFT_REVERSED` or `RIGHT_REVERSED`, or swap that motor’s wires on the DRV8833. |
 | Port missing or upload fails | Hold BOOT while plugging in USB, then upload again. |
 | `xiaonanotank.local` does not open | Use `http://192.168.4.1/` on the tank’s network, or the address the Serial Monitor prints. |
-| No sound | Turn Sound on, flip off the iPhone mute switch, and open the page in Safari or Chrome rather than the captive-portal window. |
+| No sound | Turn Sound on, flip off the iPhone mute switch, and open the page in Safari or Chrome rather than the captive-portal window. The meter beside the Sound button moves when sound arrives. The diagnostics line (Camera settings > Diagnostics) shows whether the microphone runs and how many packets were sent and received. **Test microphone** under Camera settings > Diagnostics records one second straight from the microphone: a flat raw range (min equals max) means no signal reaches the chip. |
 | Sound clips or is too quiet | Lower or raise `MIC_GAIN`, or use the volume slider. |
 | “This browser cannot record video” | Use Chrome, or Safari 15 or newer. |
 | Tank drains while stored | There is no power switch, so unplug the LiPo. |

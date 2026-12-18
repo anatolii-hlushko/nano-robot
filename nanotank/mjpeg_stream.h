@@ -12,11 +12,28 @@
 // The task runs below the control server's priority, so drive commands are
 // handled first even while a frame is being sent.
 
+// Two ways to ask for the same frames:
+//   /stream  multipart/x-mixed-replace, which browsers show natively in <img>
+//   /raw     the same bytes labelled application/octet-stream, for the page's
+//            fetch() reader: some browsers (Safari) treat multipart responses
+//            specially and never hand the parts to a script.
+
 static NetworkServer streamServer(81);
 
-static const char STREAM_HEADER[] =
+// Diagnostics, reported in /status.
+static volatile uint32_t camGrabs = 0, camGrabFails = 0;
+static volatile bool streamViewer = false;
+
+static const char STREAM_HEADER_MULTIPART[] =
   "HTTP/1.1 200 OK\r\n"
   "Content-Type: multipart/x-mixed-replace;boundary=frame\r\n"
+  "Cache-Control: no-store\r\n"
+  "Access-Control-Allow-Origin: *\r\n"
+  "Connection: close\r\n\r\n";
+static const char STREAM_HEADER_RAW[] =
+  "HTTP/1.1 200 OK\r\n"
+  "Content-Type: application/octet-stream\r\n"
+  "X-Content-Type-Options: nosniff\r\n"
   "Cache-Control: no-store\r\n"
   "Access-Control-Allow-Origin: *\r\n"
   "Connection: close\r\n\r\n";
@@ -36,14 +53,23 @@ static void streamTask(void *) {
       if (client) client.stop();
       client = incoming;
       client.setNoDelay(true);
-      // Discard the browser's request; every path on this port is the stream.
+      // Read the request line to pick the format; the rest is discarded.
+      char req[128] = "";
+      size_t got = 0;
       uint32_t t0 = millis();
       while (!client.available() && client.connected() && millis() - t0 < 500) delay(2);
-      while (client.available()) client.read();
-      if (!writeAll(client, (const uint8_t *)STREAM_HEADER, sizeof(STREAM_HEADER) - 1)) client.stop();
+      while (client.available()) {
+        int ch = client.read();
+        if (got < sizeof(req) - 1) req[got++] = (char)ch;
+      }
+      req[got] = 0;
+      bool raw = strstr(req, " /raw") != nullptr;
+      const char *header = raw ? STREAM_HEADER_RAW : STREAM_HEADER_MULTIPART;
+      if (!writeAll(client, (const uint8_t *)header, strlen(header))) client.stop();
     }
 
-    if (!client || !cameraReady) {
+    streamViewer = client.connected();
+    if (!streamViewer || !cameraReady) {
       delay(20);
       continue;
     }
@@ -56,9 +82,11 @@ static void streamTask(void *) {
 
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) {
+      camGrabFails++;
       delay(5);
       continue;
     }
+    camGrabs++;
     lastFrameUs = esp_timer_get_time();
 
     char part[96];

@@ -35,9 +35,28 @@ static esp_err_t handleDrive(httpd_req_t *req) {
   return ESP_OK;
 }
 
+// Sound WebSocket: the handshake registers the listener; mic.h does the sending.
+static esp_err_t handleAudio(httpd_req_t *req) {
+#if ENABLE_MIC
+  if (req->method == HTTP_GET) {
+    micListen(req->handle, httpd_req_to_sockfd(req));
+    return ESP_OK;
+  }
+#endif
+  if (req->method == HTTP_GET) return ESP_OK;
+  uint8_t buf[16];  // nothing is expected from the page; read and drop
+  httpd_ws_frame_t frame = {};
+  frame.payload = buf;
+  return httpd_ws_recv_frame(req, &frame, sizeof(buf));
+}
+
 static esp_err_t handleStatus(httpd_req_t *req) {
-  char json[640];
-  cameraStatusJson(json, sizeof(json));
+  char json[672];
+  size_t n = cameraStatusJson(json, sizeof(json) - 32);
+  // Tell the page whether sound is built in, and at what sample rate.
+  if (n > 0 && n < sizeof(json) - 32 && json[n - 1] == '}') {
+    snprintf(json + n - 1, 32, ",\"mic\":%d}", ENABLE_MIC ? MIC_SAMPLE_RATE : 0);
+  }
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   return httpd_resp_sendstr(req, json);
@@ -89,6 +108,7 @@ static void webSetup() {
   const httpd_uri_t routes[] = {
     { .uri = "/", .method = HTTP_GET, .handler = handleIndex, .user_ctx = nullptr },
     { .uri = "/ws", .method = HTTP_GET, .handler = handleDrive, .user_ctx = nullptr, .is_websocket = true },
+    { .uri = "/audio", .method = HTTP_GET, .handler = handleAudio, .user_ctx = nullptr, .is_websocket = true },
     { .uri = "/status", .method = HTTP_GET, .handler = handleStatus, .user_ctx = nullptr },
     { .uri = "/control", .method = HTTP_GET, .handler = handleControl, .user_ctx = nullptr },
     { .uri = "/favicon.ico", .method = HTTP_GET, .handler = handleNoContent, .user_ctx = nullptr },

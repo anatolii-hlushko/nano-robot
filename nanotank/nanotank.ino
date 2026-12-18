@@ -5,6 +5,7 @@
     Control page:  http://192.168.4.1/          (or http://<HOSTNAME>.local/)
     Video stream:  http://192.168.4.1:81/stream
     Drive:         WebSocket ws://192.168.4.1/ws, text "left,right", -255..255
+    Sound:         WebSocket ws://192.168.4.1/audio, 16-bit mono PCM (optional)
 
   Arduino IDE settings (Tools menu):
     Board: XIAO_ESP32S3    PSRAM: OPI PSRAM    Partition scheme: any
@@ -36,6 +37,13 @@
 // Video.
 #define STREAM_MAX_FPS 20     // leaves WiFi airtime for drive commands
 
+// Sound from the Sense board's microphone. The page's Sound toggle starts
+// off, and the microphone only runs while someone is listening.
+// Set ENABLE_MIC to 0 to leave sound out of the firmware entirely.
+#define ENABLE_MIC 1
+#define MIC_SAMPLE_RATE 16000
+#define MIC_GAIN 4            // digital boost; lower it if the sound clips
+
 // Firmware updates over WiFi from Arduino IDE (Tools > Port > network port).
 #define ENABLE_OTA 1
 #define OTA_PASSWORD ""       // set one if the network is open
@@ -55,6 +63,7 @@
 #include "motors.h"
 #include "camera.h"
 #include "mjpeg_stream.h"
+#include "mic.h"
 #include "web.h"
 
 static DNSServer dnsServer;
@@ -104,6 +113,9 @@ void setup() {
 
   webSetup();
   streamSetup();
+#if ENABLE_MIC
+  micSetup();
+#endif
 }
 
 void loop() {

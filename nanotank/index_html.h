@@ -9,6 +9,7 @@ static const char INDEX_HTML[] = R"rawliteral(<!doctype html>
 <title>NanoTank</title>
 <style>
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%;background:#111;color:#ddd;font:14px system-ui,sans-serif;-webkit-user-select:none;user-select:none}
 main{display:flex;flex-direction:column;height:100%;gap:8px;padding:8px}
 #view{position:relative;flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;background:#000;border-radius:8px;overflow:hidden}
@@ -23,7 +24,7 @@ main{display:flex;flex-direction:column;height:100%;gap:8px;padding:8px}
 #pad:before{left:50%;top:8%;bottom:8%;width:2px;margin-left:-1px}
 #pad:after{top:50%;left:8%;right:8%;height:2px;margin-top:-1px}
 #knob{position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;background:#4a7;z-index:1;pointer-events:none}
-label.row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%}
 input[type=range]{flex:1}
 details{width:100%;background:#1b1b1b;border-radius:8px;padding:6px 10px}
 summary{cursor:pointer;padding:4px 0}
@@ -42,6 +43,7 @@ select,button{background:#2a2a2a;color:#ddd;border:1px solid #444;border-radius:
   <div id="side">
     <div id="pad"><div id="knob"></div></div>
     <label class="row">Speed <input id="speed" type="range" min="20" max="100" value="70"><span id="speedVal"></span></label>
+    <div class="row" id="soundRow" hidden><button id="sound">Sound: off</button><input id="volume" type="range" min="0" max="300" value="100" title="Volume"></div>
     <div class="hint">Drag the pad, or use W A S D / arrow keys. Tap the video to reconnect it.</div>
     <details>
       <summary>Camera settings</summary>
@@ -167,9 +169,60 @@ addEventListener('keyup', e => {
 addEventListener('blur', () => { held.clear(); padActive = false; stop(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) { held.clear(); padActive = false; stop(); } });
 
+// ---- Sound (off until the user turns it on) ----
+let micRate = 0, soundOn = false, actx, gain, audioWs, playAt = 0;
+const soundBtn = $('#sound'), volume = $('#volume');
+volume.value = localStorage.volume || 100;
+volume.oninput = () => { localStorage.volume = volume.value; if (gain) gain.gain.value = volume.value / 100; };
+
+function playChunk(buf) {
+  const pcm = new Int16Array(buf);
+  if (!pcm.length) return;
+  const now = actx.currentTime;
+  if (playAt > now + 0.4) return;               // too far behind: drop rather than lag
+  if (playAt < now + 0.02) playAt = now + 0.08; // (re)start with a small buffer
+  const b = actx.createBuffer(1, pcm.length, micRate);
+  const ch = b.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+  const src = actx.createBufferSource();
+  src.buffer = b;
+  src.connect(gain);
+  src.start(playAt);
+  playAt += b.duration;
+}
+function openAudio() {
+  const sock = new WebSocket(`ws://${location.host}/audio`);
+  sock.binaryType = 'arraybuffer';
+  sock.onmessage = e => playChunk(e.data);
+  sock.onclose = () => { if (soundOn && audioWs === sock) setTimeout(openAudio, 1000); };
+  sock.onerror = () => sock.close();
+  audioWs = sock;
+}
+function setSound(on) {
+  soundOn = on;
+  soundBtn.textContent = 'Sound: ' + (on ? 'on' : 'off');
+  if (on) {
+    // Audio must start from a tap or click, so it is created here.
+    if (!actx) {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      gain = actx.createGain();
+      gain.gain.value = volume.value / 100;
+      gain.connect(actx.destination);
+    }
+    actx.resume();
+    playAt = 0;
+    openAudio();
+  } else {
+    if (audioWs) audioWs.close();
+    if (actx) actx.suspend();
+  }
+}
+soundBtn.onclick = () => setSound(!soundOn);
+
 // ---- Camera settings ----
 const sensors = { 0x26: 'OV2640', 0x3660: 'OV3660', 0x5640: 'OV5640' };
 function applyStatus(s) {
+  if (s.mic) { micRate = s.mic; $('#soundRow').hidden = false; }
   if (!s.ready) { $('#camChip').textContent = 'no camera'; return; }
   $('#camChip').textContent = sensors[s.pid] || 'camera';
   const fs = $('[data-key=framesize]');

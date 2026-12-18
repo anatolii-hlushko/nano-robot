@@ -187,6 +187,30 @@ The defaults are 320 × 240 at quality 14, capped at 20 fps, which streams smoot
 | `/mictest`, `/mic.wav` | Records one second from the microphone and reports its raw numbers; `/mic.wav` plays that clip |
 | `/control?var=<setting>&val=<n>` | Changes one camera setting. `var=reset` clears them all and restarts. |
 
+## Control with an LLM (LM Studio)
+
+A language model can drive the tank and look through its camera. [`mcp/nanotank_mcp.py`](mcp/nanotank_mcp.py) is an MCP server: a small program that gives a model tools. It runs on your computer next to LM Studio, needs only Python 3 and no extra packages, and uses the tank's existing firmware, so nothing on the tank changes.
+
+| Tool | What the model can do |
+| --- | --- |
+| `look` | Take a photo with the tank's camera. Needs a vision model to see it. |
+| `move` | Go forward or backward, curve left or right, or spin in place, at a speed and for a time |
+| `drive` | Set each track's speed directly |
+| `stop` | Stop both tracks |
+| `get_status` | Read the firmware version and camera settings |
+| `set_camera` | Change resolution, quality, brightness, flip and the other camera settings |
+
+Every movement lasts at most 5 seconds and ends with a stop, and the tank's own failsafe stops it if the computer goes quiet.
+
+To set it up:
+
+1. Install [LM Studio](https://lmstudio.ai/) and load a model that supports tool use. For `look`, pick one that also has vision.
+2. In LM Studio, open the **Program** tab in the right sidebar, then **Install > Edit mcp.json**, and paste the contents of [`mcp/lmstudio-mcp.json`](mcp/lmstudio-mcp.json). Replace `/ABSOLUTE/PATH/TO/nano_robot` with where you cloned this repository. If LM Studio cannot find `python3`, use its full path (run `which python3` in a terminal).
+3. Join the tank's `NanoTank` WiFi network on that computer, or set `NANOTANK_HOST` in the config to the tank's address on your home network.
+4. Turn on the `nanotank` server in the chat and ask, for example: "Look around, then drive to the open door and stop in front of it."
+
+The model works best in small steps: look, move for under a second, look again. The same `mcp.json` works in other MCP clients, such as Claude Desktop.
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -211,6 +235,7 @@ The author’s list of next ideas included a power switch and sound streaming fr
 | Path | Contents |
 | --- | --- |
 | [`nanotank/`](nanotank/) | Firmware for the tank (Arduino sketch) |
+| [`mcp/`](mcp/) | MCP server and LM Studio config, so an LLM can drive the tank |
 | [`cad/`](cad/) | 3D print files |
 | [`docs/images/`](docs/images/), [`docs/media/`](docs/media/) | Photos and the demo video |
 | [`docs/build-guide.html`](docs/build-guide.html) | This guide as one offline page. After editing this README, rebuild it with `python3 docs/build_html.py`. |
@@ -229,7 +254,7 @@ This repository mixes code and adapted creative work, so its parts have differen
 
 | Part | License |
 | --- | --- |
-| Firmware (`nanotank/`) and `docs/build_html.py` | [MIT](LICENSE) |
+| Firmware (`nanotank/`), MCP server (`mcp/`) and `docs/build_html.py` | [MIT](LICENSE) |
 | This guide (README and `docs/build-guide.html`), photos and video | CC BY-NC-SA 4.0, see [docs/LICENSE.md](docs/LICENSE.md) |
 | Print files (`cad/`) | CC BY-NC-SA, see [cad/LICENSE.txt](cad/LICENSE.txt) and [cad/MODIFICATIONS.md](cad/MODIFICATIONS.md) |
 

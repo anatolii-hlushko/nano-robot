@@ -68,6 +68,7 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 </ul>
 </li>
 <li><a href="#driving-the-tank">Driving the tank</a></li>
+<li><a href="#control-with-an-llm-lm-studio">Control with an LLM (LM Studio)</a></li>
 <li><a href="#troubleshooting">Troubleshooting</a></li>
 <li><a href="#repository-layout">Repository layout</a></li>
 <li><a href="#credits">Credits</a></li>
@@ -476,6 +477,51 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 </tr>
 </tbody>
 </table>
+<h2 id="control-with-an-llm-lm-studio">Control with an LLM (LM Studio)</h2>
+<p>A language model can drive the tank and look through its camera. <a href="https://github.com/anatolii-hlushko/nano_robot/blob/main/mcp/nanotank_mcp.py"><code>mcp/nanotank_mcp.py</code></a> is an MCP server: a small program that gives a model tools. It runs on your computer next to LM Studio, needs only Python 3 and no extra packages, and uses the tank's existing firmware, so nothing on the tank changes.</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>What the model can do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>look</code></td>
+<td>Take a photo with the tank's camera. Needs a vision model to see it.</td>
+</tr>
+<tr>
+<td><code>move</code></td>
+<td>Go forward or backward, curve left or right, or spin in place, at a speed and for a time</td>
+</tr>
+<tr>
+<td><code>drive</code></td>
+<td>Set each track's speed directly</td>
+</tr>
+<tr>
+<td><code>stop</code></td>
+<td>Stop both tracks</td>
+</tr>
+<tr>
+<td><code>get_status</code></td>
+<td>Read the firmware version and camera settings</td>
+</tr>
+<tr>
+<td><code>set_camera</code></td>
+<td>Change resolution, quality, brightness, flip and the other camera settings</td>
+</tr>
+</tbody>
+</table>
+<p>Every movement lasts at most 5 seconds and ends with a stop, and the tank's own failsafe stops it if the computer goes quiet.</p>
+<p>To set it up:</p>
+<ol>
+<li>Install <a href="https://lmstudio.ai/">LM Studio</a> and load a model that supports tool use. For <code>look</code>, pick one that also has vision.</li>
+<li>In LM Studio, open the <strong>Program</strong> tab in the right sidebar, then <strong>Install &gt; Edit mcp.json</strong>, and paste the contents of <a href="https://github.com/anatolii-hlushko/nano_robot/blob/main/mcp/lmstudio-mcp.json"><code>mcp/lmstudio-mcp.json</code></a>. Replace <code>/ABSOLUTE/PATH/TO/nano_robot</code> with where you cloned this repository. If LM Studio cannot find <code>python3</code>, use its full path (run <code>which python3</code> in a terminal).</li>
+<li>Join the tank's <code>NanoTank</code> WiFi network on that computer, or set <code>NANOTANK_HOST</code> in the config to the tank's address on your home network.</li>
+<li>Turn on the <code>nanotank</code> server in the chat and ask, for example: "Look around, then drive to the open door and stop in front of it."</li>
+</ol>
+<p>The model works best in small steps: look, move for under a second, look again. The same <code>mcp.json</code> works in other MCP clients, such as Claude Desktop.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
 <table>
 <thead>
@@ -550,6 +596,10 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 <td>Firmware for the tank (Arduino sketch)</td>
 </tr>
 <tr>
+<td><a href="https://github.com/anatolii-hlushko/nano_robot/tree/main/mcp"><code>mcp/</code></a></td>
+<td>MCP server and LM Studio config, so an LLM can drive the tank</td>
+</tr>
+<tr>
 <td><a href="https://github.com/anatolii-hlushko/nano_robot/tree/main/cad"><code>cad/</code></a></td>
 <td>3D print files</td>
 </tr>
@@ -585,7 +635,7 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 </thead>
 <tbody>
 <tr>
-<td>Firmware (<code>nanotank/</code>) and <code>docs/build_html.py</code></td>
+<td>Firmware (<code>nanotank/</code>), MCP server (<code>mcp/</code>) and <code>docs/build_html.py</code></td>
 <td><a href="https://github.com/anatolii-hlushko/nano_robot/blob/main/LICENSE">MIT</a></td>
 </tr>
 <tr>

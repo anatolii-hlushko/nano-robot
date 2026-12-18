@@ -1,6 +1,15 @@
 # Camera NanoTank build guide
 
-Last updated: 2026-12-17. Firmware version: 1.0.1.
+Last updated: 2026-12-18. Firmware version: 1.0.1.
+
+| | |
+| --- | --- |
+| <img src="images/tank-front-camera.jpg" width="320" alt="The tank from the front, camera lens facing forward, T-type antenna behind it"> | <img src="images/tank-side-antenna.jpg" width="320" alt="The tank from the side, showing the printed side plate and the T-type antenna"> |
+| Front: the camera board on its printed stand | Side: modified side plate and the T-type antenna |
+| <img src="images/tank-rear.jpg" width="320" alt="The tank from the rear, showing the USB-C port, battery wiring and charging lead"> | <img src="images/tank-side-wiring.jpg" width="320" alt="The tank from the other side, showing the red battery wires and the charging lead"> |
+| Rear: USB-C port, battery wiring and charging lead | Other side: battery wires and the 51005 charging plug |
+
+The coin is a US quarter (24 mm) for scale.
 
 ## Overview
 
@@ -20,7 +29,7 @@ The firmware is this repo’s own `nanotank` sketch, version 1.0.1. It is a rewr
 
 ## Parts and tools
 
-All the electronics fit around one XIAO board, one small driver board and one LiPo cell. The list is from the [Instructables supplies](https://www.instructables.com/Camera-NanoTank/).
+All the electronics fit around one XIAO board, one small driver board and one LiPo cell. The list is from the [Instructables supplies](https://www.instructables.com/Camera-NanoTank/), plus three additions in this build: a charging connector, a power switch and a T-type antenna.
 
 | Part | Qty | Notes |
 | --- | --- | --- |
@@ -30,7 +39,9 @@ All the electronics fit around one XIAO board, one small driver board and one Li
 | Mini 3.7 V 6 mm coreless motor, 47 RPM | 2 | Geared; the motor case is the rear axle |
 | 1 inch rubber band | 2 | Used as the tracks |
 | M2 × 12 mm flat head screw | 4 | Holds the sides to the body |
-| 2.4 GHz T-shape antenna (optional) | 1 | Replaces the stock antenna for better range |
+| [2.4 GHz T-type antenna, IPX1 (U.FL)](https://www.aliexpress.us/item/3256806939421609.html) | 1 | Plugs into the XIAO's antenna socket in place of the stock antenna, for better range. Sold in 40 mm and 90 mm lengths. |
+| [51005 2-pin LiPo charging connector](https://www.aliexpress.us/item/3256803878494967.html), male | 1 | Soldered to the battery as a charging lead. Sold as male/female pairs with wire. |
+| [Mini power switch](https://www.amazon.com/dp/B0DFQ894JF) | 1 | Soldered into the battery's + (red) wire to turn the tank on and off |
 
 Tools: a 3D printer, a soldering iron with thin wire, a hot glue gun, and a computer with Arduino IDE.
 
@@ -55,7 +66,7 @@ The source gives no print settings. The parts are small, so a 0.4 mm nozzle at 0
 
 ## Wiring
 
-Four XIAO pins drive the DRV8833 inputs. The DRV8833 runs from the XIAO’s 3V3 output, and the LiPo solders straight to the XIAO’s BAT pads. This is the author’s final pin map from step 5; the [soldering video](https://www.bilibili.com/video/BV1x24y1H79h) shows the work.
+Four XIAO pins drive the DRV8833 inputs. The DRV8833 runs from the XIAO’s 3V3 output, and the LiPo connects to the XIAO’s BAT pads, with the power switch in its + (red) wire. This is the author’s final pin map from step 5 plus the switch; the [soldering video](https://www.bilibili.com/video/BV1x24y1H79h) shows the work.
 
 | XIAO ESP32S3 pin | DRV8833 board | Other part | Firmware name |
 | --- | --- | --- | --- |
@@ -66,7 +77,7 @@ Four XIAO pins drive the DRV8833 inputs. The DRV8833 runs from the XIAO’s 3V3 
 | D5 (GPIO6) | EEP/SLEEP (optional) |  | `MOTOR_EN_PIN` |
 | 3V3 | VCC |  |  |
 | BAT− | GND | LiPo − |  |
-| BAT+ |  | LiPo + |  |
+| BAT+ |  | Power switch, then LiPo + |  |
 |  | OUT1, OUT2 | Right motor |  |
 |  | OUT3, OUT4 | Left motor |  |
 
@@ -77,20 +88,22 @@ Notes:
 - The firmware drives D5 HIGH at boot. The author’s wiring leaves it unconnected. If your DRV8833 board has an EEP or SLEEP pin that is not pulled up on the board, connect it to D5.
 - A track that runs the wrong way is fixed in software (`LEFT_REVERSED` / `RIGHT_REVERSED` in the sketch) or by swapping that motor’s two wires on the OUT pads.
 - The motors draw from the XIAO’s 3V3 regulator, which Seeed rates at 700 mA.
-- There is no power switch. The tank runs whenever the LiPo is connected, and the XIAO charges the LiPo over USB-C.
+- The power switch in the LiPo’s + (red) wire turns the whole tank on and off. With the switch on, the XIAO also charges the LiPo over USB-C.
+- A short lead with the male 51005 connector is soldered to the battery for charging, and hangs out of the rear of the body (see the photos).
+- The T-type antenna plugs into the XIAO’s U.FL antenna socket.
 
 ## Assembly
 
 The author documents assembly only in video: [part 1](https://www.bilibili.com/video/BV1TX4y197d7/) and [part 2](https://www.bilibili.com/video/BV1724y1F7YV/). The order below follows the part roles and the guide’s steps. Check the videos for how each part seats.
 
 1. Flash the firmware first (see Firmware). Once the board is wired into the body, the USB port is harder to reach; later updates can go over WiFi.
-2. Solder the XIAO, DRV8833, motors and LiPo as in the Wiring table. Keep the leads short, because every wire has to fit inside the body.
+2. Solder the XIAO, DRV8833, motors and LiPo as in the Wiring table, with the power switch in the LiPo’s + wire. Solder the male 51005 charging lead to the battery. Keep the leads short, because every wire has to fit inside the body.
 3. Press a motor gear onto each motor shaft, then fit a motor wheel over each motor case. The motor case is the rear axle of the track.
 4. Seat the motors, the DRV8833 and the LiPo in the body, with the XIAO and its camera facing forward.
 5. Fit the four lower wheels between the body and the sides.
 6. Fix each side to the body with two M2 × 12 mm flat head screws (four in total).
 7. Stretch a 1 inch rubber band around the wheels on each side as a track.
-8. Fix the antenna. The XIAO’s antenna floats in the air, so hold it in the middle with a dab of hot glue ([video](https://www.bilibili.com/video/BV1V24y1F72p/)). An optional 2.4 GHz T-shape antenna gives better video range.
+8. Fit the antenna. This build uses the 2.4 GHz T-type antenna on the XIAO’s U.FL socket, standing up behind the camera, for better video range. With the stock antenna instead, which floats in the air, hold it in the middle with a dab of hot glue ([video](https://www.bilibili.com/video/BV1V24y1F72p/)).
 
 More build footage is in the author’s bilibili clips, linked under Sources.
 
@@ -166,7 +179,7 @@ The defaults are 320 × 240 at quality 14, capped at 20 fps, which streams smoot
 | --- | --- |
 | No video, or the camera chip says “camera failed” | The chip shows the camera’s error code, and the Serial Monitor prints it at boot. First unplug both USB and the LiPo for a few seconds: the sensor has no reset pin, so only a power cut resets it. Set Tools > PSRAM to OPI PSRAM, check that the camera board is pressed fully onto its connector, and flash again. |
 | Camera chip shows the sensor name but the video stays black | Open Camera settings, then Diagnostics, and read the diagnostics line. “Failed grabs” rising means the camera is not producing frames; “Video viewer: none” means the stream never connected. Open `http://192.168.4.1:81/stream` directly to see the camera without the page. |
-| Video stutters or drops | Lower the resolution or raise the quality number. Try another `AP_CHANNEL`. Glue the antenna in the middle or fit the T-shape antenna. |
+| Video stutters or drops | Lower the resolution or raise the quality number. Try another `AP_CHANNEL`. Check that the T-type antenna is clicked fully onto its U.FL socket (or, with the stock antenna, glue it in the middle). |
 | Drive feels delayed | Keep `HOME_SSID` empty unless that network is in range, and stay close to the tank. |
 | Tank does not move at low speed | Raise `MOTOR_MIN_DUTY`. |
 | A track runs backwards | Set `LEFT_REVERSED` or `RIGHT_REVERSED`, or swap that motor’s wires on the DRV8833. |
@@ -175,9 +188,9 @@ The defaults are 320 × 240 at quality 14, capped at 20 fps, which streams smoot
 | No sound | Turn Sound on, flip off the iPhone mute switch, and open the page in Safari or Chrome rather than the captive-portal window. The meter beside the Sound button moves when sound arrives. The diagnostics line (Camera settings > Diagnostics) shows whether the microphone runs and how many packets were sent and received. **Test microphone** under Camera settings > Diagnostics records one second straight from the microphone: a flat raw range (min equals max) means no signal reaches the chip. |
 | Sound clips or is too quiet | Lower or raise `MIC_GAIN`, or use the volume slider. |
 | “This browser cannot record video” | Use Chrome, or Safari 15 or newer. |
-| Tank drains while stored | There is no power switch, so unplug the LiPo. |
+| Tank drains while stored | Turn the power switch off. |
 
-The author’s list of next ideas: a power switch, photos to the microSD card, sound streaming from the built-in microphone, speed, terrain handling, autofocus, and visual or speech AI.
+The author’s list of next ideas included a power switch and sound streaming from the built-in microphone, which this build now has. The rest: photos to the microSD card, speed, terrain handling, autofocus, and visual or speech AI.
 
 ## Sources
 

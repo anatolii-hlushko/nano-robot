@@ -1,8 +1,9 @@
-"""Builds docs/build-guide.html from docs/build-guide.md.
+"""Builds docs/build-guide.html from the repository's README.md.
 
-The result is one self-contained file: the photos are embedded, so the page
-can be opened, mailed or copied anywhere. Links to files in this repository
-point to GitHub, so they keep working outside the repo.
+The README is the build guide. The result is one self-contained page: the
+photos and the demo video are embedded, so it can be opened, mailed or
+copied anywhere. Links to files in this repository point to GitHub, so they
+keep working outside the repo.
 
 Run from anywhere:  python3 docs/build_html.py
 Needs Python-Markdown (pip install markdown).
@@ -16,8 +17,11 @@ from pathlib import Path
 import markdown
 
 DOCS = Path(__file__).resolve().parent
-SOURCE = DOCS / "build-guide.md"
+ROOT = DOCS.parent
+SOURCE = ROOT / "README.md"
 OUTPUT = DOCS / "build-guide.html"
+# The README shows a GIF preview linked to the video; the page plays the video itself.
+VIDEO = "docs/media/demo.mp4"
 REPO_URL = "https://github.com/anatolii-hlushko/nano_robot"
 BRANCH = "main"
 
@@ -51,6 +55,7 @@ pre code { border: 0; padding: 0; background: none; }
 table { border-collapse: collapse; width: 100%; margin: 0 0 18px; font-size: 14.5px; }
 th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 th { font-weight: 600; background: var(--soft); }
+video.demo { display: block; width: 100%; max-width: 820px; border-radius: 10px; background: #000; margin: 8px 0 4px; }
 table.photos th { display: none; }
 table.photos td { border: 0; text-align: center; color: var(--muted); font-size: 13.5px; padding: 6px; width: 50%; }
 table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 10px; display: block; margin: 0 auto; }
@@ -68,23 +73,35 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 """
 
 
+def data_uri(rel_path: str) -> str:
+    path = ROOT / rel_path
+    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def embed_video(page: str) -> str:
+    """Swaps the README's GIF preview (linked to the video) for the video itself."""
+    video = (f'<video class="demo" controls autoplay muted loop playsinline '
+             f'src="{data_uri(VIDEO)}"></video>')
+    page = re.sub(r'<a href="' + re.escape(VIDEO) + r'"><img\b[^>]*></a>', video, page, count=1)
+    # The caption describes the GIF; the page plays the whole video at normal speed.
+    return re.sub(r"<em>([^<]*?), shown here at double speed\.\s*<a [^>]*>[^<]*</a>\.</em>",
+                  r"<em>\1.</em>", page, count=1)
+
+
 def embed_images(page: str) -> str:
-    """Replaces <img src="images/..."> with the file's bytes as a data URI."""
-    def repl(m):
-        path = DOCS / m.group(2)
-        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        data = base64.b64encode(path.read_bytes()).decode("ascii")
-        return f'{m.group(1)}data:{mime};base64,{data}{m.group(3)}'
-    return re.sub(r'(<img\b[^>]*\bsrc=")(images/[^"]+)(")', repl, page)
+    """Replaces <img src="relative/path"> with the file's bytes as a data URI."""
+    return re.sub(r'(<img\b[^>]*\bsrc=")((?!data:|https?:)[^"]+)(")',
+                  lambda m: m.group(1) + data_uri(m.group(2)) + m.group(3), page)
 
 
 def link_repo_files(page: str) -> str:
-    """Points ../path links (files in this repo) to GitHub."""
+    """Points relative links (files in this repo) to GitHub."""
     def repl(m):
         path, anchor = m.group(1), m.group(2) or ""
         kind = "tree" if path.endswith("/") else "blob"
         return f'href="{REPO_URL}/{kind}/{BRANCH}/{path.rstrip("/")}{anchor}"'
-    return re.sub(r'href="\.\./([^"#]+)(#[^"]*)?"', repl, page)
+    return re.sub(r'href="((?!https?:|mailto:|data:|#)[^"#]+)(#[^"]*)?"', repl, page)
 
 
 def main():
@@ -94,8 +111,10 @@ def main():
 
     # The first table holds the photos: style it as a gallery.
     body = body.replace("<table>", '<table class="photos">', 1)
-    # The line under the title is metadata, not body text.
-    body = re.sub(r"(</h1>\s*)<p>(Last updated:[^<]*)</p>", r'\1<p class="meta">\2</p>', body, count=1)
+    # The date line is metadata; its pointer to this very page is dropped.
+    body = re.sub(r"<p>(Last updated:.*?Firmware version: [0-9.]+\.).*?</p>",
+                  r'<p class="meta">\1</p>', body, count=1, flags=re.S)
+    body = embed_video(body)
     body = embed_images(link_repo_files(body))
 
     title = html.escape(re.search(r"<h1[^>]*>(.*?)</h1>", body).group(1))

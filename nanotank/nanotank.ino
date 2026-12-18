@@ -1,5 +1,6 @@
 /*
   Camera NanoTank: lean firmware for the XIAO ESP32S3 Sense tank.
+  Version: see version.h (shown on the page under Camera settings).
 
   Only two jobs: stream the camera and drive the motors.
     Control page:  http://192.168.4.1/          (or http://<HOSTNAME>.local/)
@@ -60,6 +61,7 @@
 #if ENABLE_OTA
 #include <ArduinoOTA.h>
 #endif
+#include "version.h"
 #include "motors.h"
 #include "camera.h"
 #include "mjpeg_stream.h"
@@ -97,6 +99,7 @@ static void wifiSetup() {
 
 void setup() {
   Serial.begin(115200);
+  Serial.println("NanoTank firmware " FIRMWARE_VERSION);
   motorsSetup();
   if (!cameraSetup()) Serial.println("Running without camera");
   wifiSetup();

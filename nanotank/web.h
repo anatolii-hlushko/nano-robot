@@ -51,11 +51,11 @@ static esp_err_t handleAudio(httpd_req_t *req) {
 }
 
 static esp_err_t handleStatus(httpd_req_t *req) {
-  char json[672];
-  size_t n = cameraStatusJson(json, sizeof(json) - 32);
-  // Tell the page whether sound is built in, and at what sample rate.
-  if (n > 0 && n < sizeof(json) - 32 && json[n - 1] == '}') {
-    snprintf(json + n - 1, 32, ",\"mic\":%d}", ENABLE_MIC ? MIC_SAMPLE_RATE : 0);
+  char json[704];
+  size_t n = cameraStatusJson(json, sizeof(json) - 64);
+  // Add the firmware version, and whether sound is built in (its sample rate).
+  if (n > 0 && n < sizeof(json) - 64 && json[n - 1] == '}') {
+    snprintf(json + n - 1, 64, ",\"mic\":%d,\"version\":\"%s\"}", ENABLE_MIC ? MIC_SAMPLE_RATE : 0, FIRMWARE_VERSION);
   }
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");

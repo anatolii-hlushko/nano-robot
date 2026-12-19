@@ -10,6 +10,9 @@ talks to it over stdin/stdout (JSON-RPC 2.0, one message per line).
 The computer running the client must reach the tank: join the tank's WiFi
 (NanoTank) or put the tank on your home WiFi (HOME_SSID in the firmware).
 
+Check the camera without an MCP client (saves one photo):
+  python3 nanotank_mcp.py --snapshot photo.jpg
+
 Environment variables:
   NANOTANK_HOST         tank address (default 192.168.4.1)
   NANOTANK_HTTP_PORT    control page port (default 80)
@@ -20,6 +23,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -30,7 +34,7 @@ STREAM_PORT = int(os.environ.get("NANOTANK_STREAM_PORT", "81"))
 TIMEOUT = 5.0
 MAX_DRIVE_MS = 5000      # one command never drives longer than this
 RESEND_MS = 100          # the firmware stops the motors after 500 ms of silence
-SERVER_INFO = {"name": "nanotank", "version": "1.0.0"}
+SERVER_INFO = {"name": "nanotank", "version": "1.0.1"}
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 INSTRUCTIONS = """You control the Camera NanoTank: a palm-sized tracked robot with a forward-facing camera.
@@ -47,33 +51,50 @@ def http_json(path):
         return json.loads(r.read().decode("utf-8"))
 
 
+SKIP_FRAMES = 2  # the first frames of a new connection can be stale or dark
+
+
 def snapshot():
-    """Reads one JPEG frame from the tank's /raw stream."""
+    """Returns a fresh JPEG frame from the tank's /raw stream.
+
+    The first frames after connecting can be old buffers, and the first one
+    after a camera setting changes is often black. In a browser they flash
+    by unnoticed; a single photo must not be one of them, so the first
+    SKIP_FRAMES are dropped. The tank serves one viewer at a time, so an open
+    browser page takes the stream back after a second or so: if that cuts
+    the connection early, the newest frame received is returned.
+    """
+    frames = []
     with socket.create_connection((HOST, STREAM_PORT), timeout=TIMEOUT) as s:
         s.sendall(f"GET /raw HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n".encode())
         buf = b""
         deadline = time.time() + TIMEOUT
-        while time.time() < deadline:
-            chunk = s.recv(16384)
+        while time.time() < deadline and len(frames) <= SKIP_FRAMES:
+            try:
+                chunk = s.recv(16384)
+            except socket.timeout:
+                break
             if not chunk:
                 break
             buf += chunk
-            # Skip the HTTP response header, then parse one multipart-style part.
-            start = buf.find(b"--frame\r\n")
-            if start < 0:
-                continue
-            head_end = buf.find(b"\r\n\r\n", start)
-            if head_end < 0:
-                continue
-            headers = buf[start:head_end].decode("latin-1")
-            length = next((int(line.split(":", 1)[1]) for line in headers.split("\r\n")
-                           if line.lower().startswith("content-length:")), None)
-            if length is None:
-                raise RuntimeError("stream part without Content-Length")
-            body_start = head_end + 4
-            if len(buf) >= body_start + length:
-                return buf[body_start:body_start + length]
-    raise RuntimeError("no camera frame arrived (is the camera working?)")
+            while True:  # take every complete part out of the buffer
+                start = buf.find(b"--frame\r\n")
+                head_end = buf.find(b"\r\n\r\n", start) if start >= 0 else -1
+                if head_end < 0:
+                    break
+                headers = buf[start:head_end].decode("latin-1")
+                length = next((int(line.split(":", 1)[1]) for line in headers.split("\r\n")
+                               if line.lower().startswith("content-length:")), None)
+                if length is None:
+                    raise RuntimeError("stream part without Content-Length")
+                body_start = head_end + 4
+                if len(buf) < body_start + length:
+                    break
+                frames.append(buf[body_start:body_start + length])
+                buf = buf[body_start + length:]
+    if not frames:
+        raise RuntimeError("no camera frame arrived (is the camera working?)")
+    return frames[-1]
 
 
 class DriveSocket:
@@ -175,6 +196,16 @@ TOOLS = [
 ]
 
 
+PHOTO_PATH = os.path.join(tempfile.gettempdir(), "nanotank-look.jpg")
+
+
+def save_photo(jpeg, path=PHOTO_PATH):
+    """Keeps a copy of the last photo, so you can see exactly what the model got."""
+    with open(path, "wb") as f:
+        f.write(jpeg)
+    return path
+
+
 def text(msg):
     return {"content": [{"type": "text", "text": msg}]}
 
@@ -182,9 +213,13 @@ def text(msg):
 def call_tool(name, args):
     if name == "look":
         jpeg = snapshot()
+        path = save_photo(jpeg)
+        note = f"Camera frame, {len(jpeg) // 1024} KB, also saved to {path}."
+        if len(jpeg) < 4000:  # a dark frame compresses to almost nothing
+            note += " The frame is very small, so the scene is probably very dark."
         return {"content": [
             {"type": "image", "data": base64.b64encode(jpeg).decode("ascii"), "mimeType": "image/jpeg"},
-            {"type": "text", "text": f"Camera frame, {len(jpeg) // 1024} KB."}]}
+            {"type": "text", "text": note}]}
     if name == "move":
         direction = args.get("direction")
         if direction not in MOVES:
@@ -256,6 +291,13 @@ def handle(msg):
 
 
 def main():
+    # Test without any MCP client:  python3 nanotank_mcp.py --snapshot photo.jpg
+    if len(sys.argv) >= 2 and sys.argv[1] == "--snapshot":
+        path = sys.argv[2] if len(sys.argv) > 2 else "nanotank-snapshot.jpg"
+        jpeg = snapshot()
+        save_photo(jpeg, path)
+        print(f"Saved a {len(jpeg)} byte photo from {HOST} to {os.path.abspath(path)}")
+        return
     for line in sys.stdin:
         line = line.strip()
         if not line:

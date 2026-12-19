@@ -521,7 +521,11 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 <li>Join the tank's <code>NanoTank</code> WiFi network on that computer, or set <code>NANOTANK_HOST</code> in the config to the tank's address on your home network.</li>
 <li>Turn on the <code>nanotank</code> server in the chat and ask, for example: "Look around, then drive to the open door and stop in front of it."</li>
 </ol>
-<p>The model works best in small steps: look, move for under a second, look again. The same <code>mcp.json</code> works in other MCP clients, such as Claude Desktop.</p>
+<p>The model works best in small steps: look, move for under a second, look again.</p>
+<p>If the model says the photo is black or empty, check what it actually received: each <code>look</code> saves its photo, and the tool's reply says where. To test the camera without LM Studio, run this on the computer that is on the tank's WiFi:</p>
+<pre><code class="language-bash">python3 mcp/nanotank_mcp.py --snapshot photo.jpg
+</code></pre>
+<p>A good <code>photo.jpg</code> with a black result in LM Studio means the model is not seeing the image: use a model with vision. The same <code>mcp.json</code> works in other MCP clients, such as Claude Desktop.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
 <table>
 <thead>

@@ -193,7 +193,7 @@ A language model can drive the tank and look through its camera. [`mcp/nanotank_
 
 | Tool | What the model can do |
 | --- | --- |
-| `look` | Take a photo with the tank's camera. Needs a vision model to see it. |
+| `look` | Take a photo with the tank's camera and get a text description of what is ahead. Can also answer a question about the photo, such as "is the path clear?" |
 | `move` | Go forward or backward, curve left or right, or spin in place, at a speed and for a time |
 | `drive` | Set each track's speed directly |
 | `stop` | Stop both tracks |
@@ -202,22 +202,25 @@ A language model can drive the tank and look through its camera. [`mcp/nanotank_
 
 Every movement lasts at most 5 seconds and ends with a stop, and the tank's own failsafe stops it if the computer goes quiet.
 
+LM Studio shows images that MCP tools return in the chat, but [does not pass them to the model](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1596), so on its own the model would see nothing and might call the photo black. To get around this, `look` sends the photo to LM Studio's local server and asks the loaded vision model to describe it. That text does reach the model in your chat.
+
 To set it up:
 
-1. Install [LM Studio](https://lmstudio.ai/) and load a model that supports tool use. For `look`, pick one that also has vision.
-2. In LM Studio, open the **Program** tab in the right sidebar, then **Install > Edit mcp.json**, and paste the contents of [`mcp/lmstudio-mcp.json`](mcp/lmstudio-mcp.json). Replace `/ABSOLUTE/PATH/TO/nano_robot` with where you cloned this repository. If LM Studio cannot find `python3`, use its full path (run `which python3` in a terminal).
-3. Join the tank's `NanoTank` WiFi network on that computer, or set `NANOTANK_HOST` in the config to the tank's address on your home network.
-4. Turn on the `nanotank` server in the chat and ask, for example: "Look around, then drive to the open door and stop in front of it."
+1. Install [LM Studio](https://lmstudio.ai/) and load a model that supports both tool use and vision.
+2. In LM Studio, open the **Program** tab in the right sidebar, then **Install > Edit mcp.json**, and paste the contents of [`mcp/lmstudio-mcp.json`](mcp/lmstudio-mcp.json). Replace `/ABSOLUTE/PATH/TO/nano-robot` with where you cloned this repository. If LM Studio cannot find `python3`, use its full path (run `which python3` in a terminal).
+3. Start LM Studio's local server: open the **Developer** tab and switch the server on (it listens on port 1234, which the config expects). `look` uses it to describe photos.
+4. Join the tank's `NanoTank` WiFi network on that computer, or set `NANOTANK_HOST` in the config to the tank's address on your home network.
+5. Turn on the `nanotank` server in the chat and ask, for example: "Look around, then drive to the open door and stop in front of it."
 
 The model works best in small steps: look, move for under a second, look again.
 
-If the model says the photo is black or empty, check what it actually received: each `look` saves its photo, and the tool's reply says where. To test the camera without LM Studio, run this on the computer that is on the tank's WiFi:
+If `look` returns no description, its reply says why, most often that LM Studio's local server is off. To choose the vision model yourself, set `NANOTANK_VISION_MODEL` in the config to its name; otherwise the loaded vision model is used. Each `look` also saves its photo, and the reply says where. To test the camera without LM Studio, run this on the computer that is on the tank's WiFi:
 
 ```bash
 python3 mcp/nanotank_mcp.py --snapshot photo.jpg
 ```
 
-A good `photo.jpg` with a black result in LM Studio means the model is not seeing the image: use a model with vision. The same `mcp.json` works in other MCP clients, such as Claude Desktop.
+The same `mcp.json` works in other MCP clients, such as Claude Desktop. Clients that pass tool images to the model can leave out `NANOTANK_VISION_URL`.
 
 ## Troubleshooting
 

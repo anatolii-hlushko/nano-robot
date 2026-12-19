@@ -2,9 +2,10 @@
   "mcpServers": {
     "nanotank": {
       "command": "python3",
-      "args": ["/ABSOLUTE/PATH/TO/nano_robot/mcp/nanotank_mcp.py"],
+      "args": ["/ABSOLUTE/PATH/TO/nano-robot/mcp/nanotank_mcp.py"],
       "env": {
-        "NANOTANK_HOST": "192.168.4.1"
+        "NANOTANK_HOST": "192.168.4.1",
+        "NANOTANK_VISION_URL": "http://localhost:1234/v1"
       }
     }
   }

@@ -489,7 +489,7 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 <tbody>
 <tr>
 <td><code>look</code></td>
-<td>Take a photo with the tank's camera. Needs a vision model to see it.</td>
+<td>Take a photo with the tank's camera and get a text description of what is ahead. Can also answer a question about the photo, such as "is the path clear?"</td>
 </tr>
 <tr>
 <td><code>move</code></td>
@@ -514,18 +514,20 @@ table.photos img { width: 100%; max-width: 380px; height: auto; border-radius: 1
 </tbody>
 </table>
 <p>Every movement lasts at most 5 seconds and ends with a stop, and the tank's own failsafe stops it if the computer goes quiet.</p>
+<p>LM Studio shows images that MCP tools return in the chat, but <a href="https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1596">does not pass them to the model</a>, so on its own the model would see nothing and might call the photo black. To get around this, <code>look</code> sends the photo to LM Studio's local server and asks the loaded vision model to describe it. That text does reach the model in your chat.</p>
 <p>To set it up:</p>
 <ol>
-<li>Install <a href="https://lmstudio.ai/">LM Studio</a> and load a model that supports tool use. For <code>look</code>, pick one that also has vision.</li>
-<li>In LM Studio, open the <strong>Program</strong> tab in the right sidebar, then <strong>Install &gt; Edit mcp.json</strong>, and paste the contents of <a href="https://github.com/anatolii-hlushko/nano_robot/blob/main/mcp/lmstudio-mcp.json"><code>mcp/lmstudio-mcp.json</code></a>. Replace <code>/ABSOLUTE/PATH/TO/nano_robot</code> with where you cloned this repository. If LM Studio cannot find <code>python3</code>, use its full path (run <code>which python3</code> in a terminal).</li>
+<li>Install <a href="https://lmstudio.ai/">LM Studio</a> and load a model that supports both tool use and vision.</li>
+<li>In LM Studio, open the <strong>Program</strong> tab in the right sidebar, then <strong>Install &gt; Edit mcp.json</strong>, and paste the contents of <a href="https://github.com/anatolii-hlushko/nano_robot/blob/main/mcp/lmstudio-mcp.json"><code>mcp/lmstudio-mcp.json</code></a>. Replace <code>/ABSOLUTE/PATH/TO/nano-robot</code> with where you cloned this repository. If LM Studio cannot find <code>python3</code>, use its full path (run <code>which python3</code> in a terminal).</li>
+<li>Start LM Studio's local server: open the <strong>Developer</strong> tab and switch the server on (it listens on port 1234, which the config expects). <code>look</code> uses it to describe photos.</li>
 <li>Join the tank's <code>NanoTank</code> WiFi network on that computer, or set <code>NANOTANK_HOST</code> in the config to the tank's address on your home network.</li>
 <li>Turn on the <code>nanotank</code> server in the chat and ask, for example: "Look around, then drive to the open door and stop in front of it."</li>
 </ol>
 <p>The model works best in small steps: look, move for under a second, look again.</p>
-<p>If the model says the photo is black or empty, check what it actually received: each <code>look</code> saves its photo, and the tool's reply says where. To test the camera without LM Studio, run this on the computer that is on the tank's WiFi:</p>
+<p>If <code>look</code> returns no description, its reply says why, most often that LM Studio's local server is off. To choose the vision model yourself, set <code>NANOTANK_VISION_MODEL</code> in the config to its name; otherwise the loaded vision model is used. Each <code>look</code> also saves its photo, and the reply says where. To test the camera without LM Studio, run this on the computer that is on the tank's WiFi:</p>
 <pre><code class="language-bash">python3 mcp/nanotank_mcp.py --snapshot photo.jpg
 </code></pre>
-<p>A good <code>photo.jpg</code> with a black result in LM Studio means the model is not seeing the image: use a model with vision. The same <code>mcp.json</code> works in other MCP clients, such as Claude Desktop.</p>
+<p>The same <code>mcp.json</code> works in other MCP clients, such as Claude Desktop. Clients that pass tool images to the model can leave out <code>NANOTANK_VISION_URL</code>.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
 <table>
 <thead>

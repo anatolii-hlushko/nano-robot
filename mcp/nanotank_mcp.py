@@ -17,6 +17,16 @@ Environment variables:
   NANOTANK_HOST         tank address (default 192.168.4.1)
   NANOTANK_HTTP_PORT    control page port (default 80)
   NANOTANK_STREAM_PORT  video stream port (default 81)
+  NANOTANK_VISION_URL   OpenAI-compatible API of a vision model, e.g.
+                        http://localhost:1234/v1 for LM Studio's local server.
+                        When set, look also returns a text description.
+  NANOTANK_VISION_MODEL model to describe photos with (default: the vision
+                        model loaded in LM Studio)
+
+Why the description: LM Studio shows images returned by MCP tools in the chat
+but does not pass them to the model
+(https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/1596), so the
+model would see nothing. A text description does reach it.
 """
 import base64
 import json
@@ -34,7 +44,10 @@ STREAM_PORT = int(os.environ.get("NANOTANK_STREAM_PORT", "81"))
 TIMEOUT = 5.0
 MAX_DRIVE_MS = 5000      # one command never drives longer than this
 RESEND_MS = 100          # the firmware stops the motors after 500 ms of silence
-SERVER_INFO = {"name": "nanotank", "version": "1.0.1"}
+SERVER_INFO = {"name": "nanotank", "version": "1.1.0"}
+VISION_URL = os.environ.get("NANOTANK_VISION_URL", "").rstrip("/")
+VISION_MODEL = os.environ.get("NANOTANK_VISION_MODEL", "")
+VISION_TIMEOUT = 120.0
 PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 INSTRUCTIONS = """You control the Camera NanoTank: a palm-sized tracked robot with a forward-facing camera.
@@ -95,6 +108,46 @@ def snapshot():
     if not frames:
         raise RuntimeError("no camera frame arrived (is the camera working?)")
     return frames[-1]
+
+
+def vision_model():
+    """The model to describe photos with: NANOTANK_VISION_MODEL, else the loaded vision model."""
+    if VISION_MODEL:
+        return VISION_MODEL
+    base = VISION_URL[:-3] if VISION_URL.endswith("/v1") else VISION_URL
+    try:  # LM Studio's own API says which models are loaded and which have vision
+        with urllib.request.urlopen(f"{base}/api/v0/models", timeout=TIMEOUT) as r:
+            models = json.loads(r.read().decode("utf-8")).get("data", [])
+        for want in ({"type": "vlm", "state": "loaded"}, {"type": "vlm"}):
+            for m in models:
+                if all(m.get(k) == v for k, v in want.items()):
+                    return m["id"]
+    except (OSError, ValueError):
+        pass
+    with urllib.request.urlopen(f"{VISION_URL}/models", timeout=TIMEOUT) as r:  # any OpenAI-style server
+        models = json.loads(r.read().decode("utf-8")).get("data", [])
+    if not models:
+        raise RuntimeError("the vision server lists no models")
+    return models[0]["id"]
+
+
+def describe(jpeg, question):
+    """Asks a vision model what the photo shows; returns its text."""
+    prompt = ("This photo is from the forward camera of a small tracked robot, about 3 cm above the floor. "
+              "Describe what is ahead: obstacles, open floor, doors, objects and roughly how far away they are. "
+              "Be concise.")
+    if question:
+        prompt += f" Also answer: {question}"
+    body = {"model": vision_model(), "temperature": 0.2, "max_tokens": 400,
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")}}]}]}
+    req = urllib.request.Request(f"{VISION_URL}/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=VISION_TIMEOUT) as r:
+        reply = json.loads(r.read().decode("utf-8"))
+    return reply["choices"][0]["message"]["content"].strip()
 
 
 class DriveSocket:
@@ -161,8 +214,11 @@ CAMERA_SETTINGS = ["framesize", "quality", "brightness", "contrast", "saturation
 
 TOOLS = [
     {"name": "look",
-     "description": "Take a photo with the tank's forward camera and return it as an image.",
-     "inputSchema": {"type": "object", "properties": {}}},
+     "description": ("Take a photo with the tank's forward camera. Returns a text description of what is ahead "
+                     "(when a vision model is configured) and the photo itself."),
+     "inputSchema": {"type": "object", "properties": {
+         "question": {"type": "string",
+                      "description": "optional: something to check in the photo, e.g. 'is the path ahead clear?'"}}}},
     {"name": "move",
      "description": "Move the tank for a short time, then stop automatically.",
      "inputSchema": {"type": "object", "properties": {
@@ -217,9 +273,18 @@ def call_tool(name, args):
         note = f"Camera frame, {len(jpeg) // 1024} KB, also saved to {path}."
         if len(jpeg) < 4000:  # a dark frame compresses to almost nothing
             note += " The frame is very small, so the scene is probably very dark."
-        return {"content": [
-            {"type": "image", "data": base64.b64encode(jpeg).decode("ascii"), "mimeType": "image/jpeg"},
-            {"type": "text", "text": note}]}
+        content = []
+        if VISION_URL:
+            try:
+                content.append({"type": "text", "text": "What the camera sees: " + describe(jpeg, args.get("question"))})
+            except (OSError, ValueError, KeyError, IndexError, RuntimeError) as e:
+                note += (f" Describing it failed ({e}): is LM Studio's local server running at {VISION_URL} "
+                         f"with a vision model loaded?")
+        else:
+            note += " No vision model is configured (NANOTANK_VISION_URL), so only the image is returned."
+        content.append({"type": "image", "data": base64.b64encode(jpeg).decode("ascii"), "mimeType": "image/jpeg"})
+        content.append({"type": "text", "text": note})
+        return {"content": content}
     if name == "move":
         direction = args.get("direction")
         if direction not in MOVES:

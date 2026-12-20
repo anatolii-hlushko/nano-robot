@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Luigi maze map</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; color: #222; background: #fafaf7; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  p.note { margin: 0 0 16px; color: #555; max-width: 900px; }
+  .wrap { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+  svg { background: #fff; border: 1px solid #ddd; }
+  .legend span { display: inline-block; margin-right: 14px; font-size: 13px; }
+  .sw { display: inline-block; width: 14px; height: 10px; margin-right: 4px; vertical-align: middle; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin-top: 24px; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; overflow: hidden; }
+  .card img { width: 100%; display: block; }
+  .card div { padding: 8px 10px; font-size: 13px; }
+  .card b { display: block; margin-bottom: 2px; }
+  .todo { color: #b45309; font-weight: 600; }
+  .ok { color: #15803d; font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>Luigi maze map</h1>
+<p class="note">Built from the tank's photos on 2026-12-19. Distances are approximate, in centimetres. The origin is the start position at the mouth of corridor A. Up (+y) is toward the window, right (+x) is the tank's right at the start. The photo under each place is the one the map is drawn from.</p>
+
+<div class="wrap">
+<svg width="620" height="560" viewBox="-20 -48 62 56" preserveAspectRatio="xMidYMid meet">
+  <!-- flip y so +y is up: y_svg = -y -->
+  <g stroke-linecap="round">
+    <!-- outer low walls -->
+    <polyline points="-6,0 -6,-40 34,-40 34,6 6,6" fill="none" stroke="#e8a3b5" stroke-width="1.2"/>
+    <!-- corridor A walls -->
+    <line x1="-3.5" y1="0" x2="-3.5" y2="-29" stroke="#e8a3b5" stroke-width="1"/>          <!-- low pink left wall -->
+    <line x1="3.5" y1="0" x2="3.5" y2="-24" stroke="#2f6f6a" stroke-width="1.6"/>           <!-- tall right wall -->
+    <line x1="3.5" y1="-24" x2="12" y2="-24" stroke="#2f6f6a" stroke-width="1.6"/>
+    <line x1="12" y1="-24" x2="12" y2="0" stroke="#2f6f6a" stroke-width="1.6"/>
+    <!-- far wall (continues right behind the tall wall end) -->
+    <line x1="-3.5" y1="-29" x2="24" y2="-29" stroke="#e08a2e" stroke-width="1.6"/>
+    <!-- lime/purple column at far-left corner -->
+    <rect x="-3.5" y="-29" width="2.5" height="6" fill="#b5d334" stroke="#7a5ea8" stroke-width="0.4"/>
+    <!-- dark low block near start of B (climb hazard) -->
+    <rect x="9" y="-26" width="3" height="3" fill="#333" opacity="0.7"/>
+    <!-- red blocks along C and dead end D1 -->
+    <line x1="12" y1="2" x2="26" y2="2" stroke="#d9534f" stroke-width="1.2"/>
+    <line x1="26" y1="2" x2="26" y2="6" stroke="#d9534f" stroke-width="1.2"/>
+    <!-- window pocket P wall -->
+    <line x1="20" y1="-33" x2="30" y2="-33" stroke="#7a5ea8" stroke-width="1"/>
+    <!-- F inner wall (pink/teal) -->
+    <line x1="-1" y1="-36" x2="20" y2="-36" stroke="#e8a3b5" stroke-width="1"/>
+  </g>
+
+  <!-- route actually driven (run 4) -->
+  <polyline points="0,0 0,-15 -1,-20 2,-22 6,-26 9,-24 8,-12 8,-2 14,-1 22,-1 26,-1 27,-10 26,-30 22,-34 10,-34 0,-34 -3,-33"
+            fill="none" stroke="#2563eb" stroke-width="0.5" stroke-dasharray="1 0.6"/>
+
+  <!-- labels -->
+  <g font-size="2.2" fill="#111">
+    <text x="-1.2" y="-10">A</text>
+    <text x="4" y="-26.3" fill="#b91c1c">T1</text>
+    <text x="7.2" y="-12">B</text>
+    <text x="16" y="-0.3">C</text>
+    <text x="26.6" y="4.6">D1</text>
+    <text x="28.5" y="-15">E</text>
+    <text x="24" y="-35.5">P</text>
+    <text x="8" y="-31.2">F</text>
+    <text x="-5.6" y="-31">G</text>
+    <text x="-0.8" y="2.6">start ●</text>
+  </g>
+  <g font-size="1.5" fill="#555">
+    <text x="-5" y="-43">window / dollhouse side</text>
+    <text x="-5" y="6.6">entrance / TV stand side</text>
+    <text x="9.2" y="-26.8" fill="#b45309">dark block</text>
+    <text x="9.2" y="-21.5" fill="#b45309">(not checked)</text>
+    <text x="13.5" y="4.6" fill="#b45309">C→E junction?</text>
+    <text x="-3.2" y="-23.6">Luigi (run 2)</text>
+  </g>
+  <circle cx="-2" cy="-24.6" r="0.6" fill="#16a34a"/>
+  <circle cx="0" cy="0" r="0.6" fill="#2563eb"/>
+</svg>
+
+<div style="max-width:300px">
+  <div class="legend">
+    <span><i class="sw" style="background:#e8a3b5"></i>low pink outer wall</span>
+    <span><i class="sw" style="background:#2f6f6a"></i>tall wall</span>
+    <span><i class="sw" style="background:#e08a2e"></i>far wall</span>
+    <span><i class="sw" style="background:#2563eb"></i>route driven</span>
+  </div>
+  <h3>Turns</h3>
+  <ol style="font-size:14px; padding-left:18px">
+    <li><b>T1</b>: at the far-right end of A, the tall wall stops ~5 cm short of the far wall. Turn right into B. It only shows when viewed side-on from the left of A.</li>
+    <li>End of <b>B</b>: turn right along the low purple wall into channel <b>C</b>.</li>
+    <li>End of <b>C</b>: dead end <b>D1</b>; strip <b>E</b> runs up toward the window.</li>
+    <li>At the window side: pocket <b>P</b> ahead, passage <b>F</b> goes left behind the far wall.</li>
+    <li>End of <b>F</b>: left at the lime block into pocket <b>G</b>.</li>
+  </ol>
+  <h3>Still to check</h3>
+  <ul style="font-size:14px; padding-left:18px">
+    <li class="todo">B near its start, beside the dark low block</li>
+    <li class="todo">The junction between C and E</li>
+  </ul>
+</div>
+</div>
+
+<div class="cards">
+  <div class="card"><img src="photos/A_start.jpg" alt=""><div><b>A — start corridor</b><span class="ok">Checked</span>: low pink wall left, tall wall right, far wall ~29 cm.</div></div>
+  <div class="card"><img src="photos/A_far_left_corner.jpg" alt=""><div><b>A — far-left corner</b><span class="ok">Closed</span>: lime block on purple block meets the far wall.</div></div>
+  <div class="card"><img src="photos/Luigi_run2.jpg" alt=""><div><b>Luigi (run 2)</b> in a corner of pink/purple blocks; matches the far-left corner of A.</div></div>
+  <div class="card"><img src="photos/T1_side_view.jpg" alt=""><div><b>T1 — side view</b>: tall wall's end is in front of the far wall; the gap hides behind it.</div></div>
+  <div class="card"><img src="photos/T1_passage.jpg" alt=""><div><b>T1 — looking in</b>: far wall on the left, tall wall's end on the right, passage toward the cabinet.</div></div>
+  <div class="card"><img src="photos/B_dark_block.jpg" alt=""><div><b>B — dark low block</b> on the right <span class="todo">not checked closely</span>; the tank climbs it.</div></div>
+  <div class="card"><img src="photos/B_end.jpg" alt=""><div><b>B — end</b>: low purple wall across; turn right.</div></div>
+  <div class="card"><img src="photos/C_channel.jpg" alt=""><div><b>C</b>: purple wall then red/pink blocks along the left.</div></div>
+  <div class="card"><img src="photos/D1_dead_end.jpg" alt=""><div><b>D1</b> <span class="ok">Closed</span>: purple wall meets red blocks.</div></div>
+  <div class="card"><img src="photos/E_toward_window.jpg" alt=""><div><b>E</b>: view up toward the window and dollhouse.</div></div>
+  <div class="card"><img src="photos/P_window_pocket.jpg" alt=""><div><b>P</b> <span class="ok">Closed, empty</span>: purple-over-teal low wall.</div></div>
+  <div class="card"><img src="photos/F_passage.jpg" alt=""><div><b>F</b>: long passage behind the far wall toward the lime block.</div></div>
+  <div class="card"><img src="photos/F_end_lime.jpg" alt=""><div><b>F — end</b>: lime block ahead, opening on the left.</div></div>
+  <div class="card"><img src="photos/G_pocket.jpg" alt=""><div><b>G</b> <span class="ok">Closed, empty</span>: low pink outer wall meets the lime/purple column.</div></div>
+</div>
+</body>
+</html>

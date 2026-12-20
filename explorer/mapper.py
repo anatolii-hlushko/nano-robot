@@ -1,0 +1,166 @@
+"""Mapper: turns camera frames into a map, starting fresh on every pass.
+
+Per frame: floor mask -> range scan -> odometry step -> scan matching against the map so far ->
+insert the scan at the corrected pose. Each pass writes to its own folder under
+maze-map/passes/<timestamp>/: map.png, map.npz, route.csv, summary.json. Older passes are kept
+only as hints; nothing from them is loaded into the new map.
+"""
+import json
+import math
+import os
+import time
+
+import cv2
+import numpy as np
+
+from floor import FloorModel, range_scan
+from geometry import CameraModel, compose
+from grid import OccupancyGrid
+from odometry import FloorOdometry
+
+PASSES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "maze-map", "passes")
+
+
+class Mapper:
+    def __init__(self, cam: CameraModel = None, size_cm=150.0, res_cm=0.5, match=False, out_dir=None, manhattan=True):
+        self.cam = cam or CameraModel()
+        self.grid = OccupancyGrid(size_cm, res_cm)
+        self.odom = FloorOdometry(self.cam)
+        self.floor = None
+        self.match = match
+        self.manhattan = manhattan
+        self.pose = (0.0, 0.0, 0.0)
+        self.route = [self.pose]
+        self.detections = []          # (x, y, label, confidence, photo)
+        self.frames = 0
+        self.corrections = 0
+        self.started = time.time()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.out_dir = out_dir or os.path.join(PASSES_DIR, stamp)
+        self._last_refit = 0.0
+        self._last_insert = None
+
+    # --- per-frame processing ----------------------------------------------------------------
+    def process(self, frame, motion_hint=None):
+        """Feeds one camera frame. motion_hint = (dX, dZ, dh) from the motor model, used when the
+        floor odometry fails. Returns the scan used."""
+        if self.floor is None:
+            self.floor = FloorModel().fit(frame)       # first frame: the patch ahead is floor
+        mask = self.floor.mask(frame, self.cam.horizon)
+        scan = range_scan(mask, self.cam)
+        motion = self.odom.update(frame, mask)
+        if motion is None:
+            motion = motion_hint
+        if motion is not None:
+            self.pose = compose(self.pose, *motion)
+        self._integrate(scan)
+        self._maybe_refit(frame, scan)
+        self.frames += 1
+        return scan
+
+    def process_scan(self, scan, motion):
+        """Same as process() but from a ready scan and odometry motion (used by the simulator)."""
+        if motion is not None:
+            self.pose = compose(self.pose, *motion)
+        self._integrate(scan)
+        self.frames += 1
+
+    def _manhattan(self, scan, gain=0.5, max_offset=12.0, min_support=8):
+        """Block mazes have walls in two perpendicular directions, aligned with the start corridor.
+        Wall pieces seen in the scan give the heading error modulo 90 degrees; nudge it out."""
+        x, y, h = self.pose
+        pts = [(x + r * math.sin(math.radians(h + b)), y + r * math.cos(math.radians(h + b)))
+               for b, r, hit in scan if hit and r > 0]
+        # split the hits into continuous wall runs, then fit a straight line to each run
+        runs, cur = [], pts[:1]
+        for a, b in zip(pts, pts[1:]):
+            if math.hypot(b[0] - a[0], b[1] - a[1]) > 1.5:
+                runs.append(cur)
+                cur = []
+            cur.append(b)
+        runs.append(cur)
+        offs, weights = [], []
+        for run in runs:
+            if len(run) < min_support:
+                continue
+            arr = np.array(run)
+            length = float(np.linalg.norm(arr[-1] - arr[0]))
+            if length < 3.0:
+                continue
+            c = arr - arr.mean(axis=0)
+            _, sv, vt = np.linalg.svd(c, full_matrices=False)
+            if sv[1] > 0.25 * sv[0]:
+                continue                                  # not a straight run (a corner or clutter)
+            ang = math.degrees(math.atan2(vt[0, 1], vt[0, 0]))
+            offs.append((ang + 45) % 90 - 45)             # deviation from the nearest axis
+            weights.append(length)
+        if not offs:
+            return
+        med = float(np.average(offs, weights=weights))
+        if abs(med) > max_offset:
+            return
+        # a wall drawn rotated by +med (counter-clockwise) means the heading estimate is off by +med clockwise
+        self.pose = (x, y, (h + gain * med) % 360)
+
+    def _integrate(self, scan):
+        if self.manhattan:
+            self._manhattan(scan)
+        if self.match and self.frames > 3:
+            corrected, gain = self.grid.match(self.pose, scan)
+            if gain > 0:
+                self.pose = corrected
+                self.corrections += 1
+        # insert only after real motion (or every ~10 frames when still) so one view isn't over-counted
+        last = self._last_insert
+        moved = last is None or math.hypot(self.pose[0] - last[0], self.pose[1] - last[1]) > 0.7 or \
+            abs((self.pose[2] - last[2] + 180) % 360 - 180) > 4 or self.frames % 10 == 0
+        if moved:
+            self.grid.insert_scan(self.pose, scan)
+            self._last_insert = self.pose
+        if math.hypot(self.pose[0] - self.route[-1][0], self.pose[1] - self.route[-1][1]) > 0.5 or \
+                abs((self.pose[2] - self.route[-1][2] + 180) % 360 - 180) > 5:
+            self.route.append(self.pose)
+
+    def _maybe_refit(self, frame, scan, every_s=3.0, clear_cm=14.0):
+        """Follows changing light: refit the floor colours from the patch ahead when it's clearly floor."""
+        now = time.time()
+        if now - self._last_refit < every_s:
+            return
+        ahead = [r for b, r, hit in scan if abs(b) < 10 and hit]
+        if not ahead or min(ahead) > clear_cm:
+            self.floor.refit(frame)
+            self._last_refit = now
+
+    def add_detection(self, label, confidence, photo="", bearing_deg=0.0, dist_cm=10.0):
+        x, y, h = self.pose
+        a = math.radians(h + bearing_deg)
+        self.detections.append((x + dist_cm * math.sin(a), y + dist_cm * math.cos(a), label, confidence, photo))
+
+    # --- output ------------------------------------------------------------------------------
+    def stats(self):
+        free = int(self.grid.free_mask().sum())
+        occ = int(self.grid.occupied_mask().sum())
+        cell = self.grid.res ** 2
+        return {"frames": self.frames, "scan_corrections": self.corrections,
+                "free_area_cm2": round(free * cell, 1), "wall_cells": occ,
+                "frontiers": len(self.grid.frontiers()), "pose": [round(v, 1) for v in self.pose],
+                "seconds": round(time.time() - self.started, 1), "detections": len(self.detections)}
+
+    def save(self):
+        os.makedirs(self.out_dir, exist_ok=True)
+        fr = self.grid.frontiers()
+        img = self.grid.render(self.route, self.pose, fr, detections=self.detections)
+        cv2.imwrite(os.path.join(self.out_dir, "map.png"), img)
+        np.savez_compressed(os.path.join(self.out_dir, "map.npz"), logodds=self.grid.logodds,
+                            res=self.grid.res, x0=self.grid.x0, y1=self.grid.y1)
+        with open(os.path.join(self.out_dir, "route.csv"), "w") as f:
+            f.write("x_cm,y_cm,heading_deg\n")
+            for x, y, h in self.route:
+                f.write(f"{x:.1f},{y:.1f},{h:.1f}\n")
+        summary = self.stats()
+        summary["frontier_points"] = [[round(x, 1), round(y, 1), n] for x, y, n in fr]
+        summary["detection_list"] = [{"x": round(x, 1), "y": round(y, 1), "label": lab, "confidence": c, "photo": p}
+                                     for x, y, lab, c, p in self.detections]
+        with open(os.path.join(self.out_dir, "summary.json"), "w") as f:
+            json.dump(summary, f, indent=1)
+        return self.out_dir

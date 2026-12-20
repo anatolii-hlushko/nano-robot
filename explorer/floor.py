@@ -13,29 +13,86 @@ import numpy as np
 from geometry import CameraModel
 
 
+DEFAULT_PATCH = (0.35, 0.85, 0.65, 0.98)   # floor just ahead of the tank, as fractions of the frame
+
+
 class FloorModel:
-    def __init__(self, thresh=3.5, edge_thresh=18.0):
+    """Floor colour model: one to three Lab clusters (for two-tone, patterned or tiled floors).
+
+    fit() learns it from a patch known to be floor; refit() blends in a new patch during a run so
+    the model follows changing light. Anything not close to a floor cluster counts as wall
+    (conservative: the explorer drives closer to resolve doubt).
+    """
+
+    def __init__(self, thresh=3.5, edge_thresh=18.0, max_clusters=3):
         self.thresh = thresh
         self.edge_thresh = edge_thresh   # vertical-gradient strength that marks a wall/floor boundary
-        self.mean = None
-        self.icov = None
+        self.max_clusters = max_clusters
+        self.clusters = []               # list of (mean, inverse covariance)
+
+    @staticmethod
+    def _patch(frame, rect):
+        h, w = frame.shape[:2]
+        fx0, fy0, fx1, fy1 = DEFAULT_PATCH
+        x0, y0, x1, y1 = rect or (int(w * fx0), int(h * fy0), int(w * fx1), int(h * fy1))
+        return cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+
+    def _fit_clusters(self, lab):
+        """Picks the number of clusters: more only when the patch really holds distinct colours."""
+        best = [lab]
+        for k in range(2, self.max_clusters + 1):
+            _, labels, centers = cv2.kmeans(lab, k, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.5),
+                                            3, cv2.KMEANS_PP_CENTERS)
+            labels = labels.ravel()
+            parts = [lab[labels == i] for i in range(k)]
+            if min(len(p) for p in parts) < 0.08 * len(lab):
+                break                                   # a tiny cluster is noise, not a floor colour
+            spread = np.sqrt(np.mean([p.var(axis=0).sum() for p in parts]))
+            gap = min(np.linalg.norm(centers[i] - centers[j]) for i in range(k) for j in range(i + 1, k))
+            if gap < 2.5 * spread:
+                break                                   # clusters overlap: one colour is enough
+            best = parts
+        out = []
+        for p in best:
+            p = p.astype(np.float64)
+            cov = np.cov(p.T) + np.diag([9.0, 1.0, 1.0])   # tight: unsure pixels count as wall
+            out.append((p.mean(axis=0), np.linalg.inv(cov)))
+        return out
 
     def fit(self, frame, rect=None):
         """rect = (x0, y0, x1, y1) of a floor patch; default: just above the bottom edge, centre."""
-        h, w = frame.shape[:2]
-        x0, y0, x1, y1 = rect or (int(w * 0.35), int(h * 0.85), int(w * 0.65), int(h * 0.98))
-        lab = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float64)
-        self.mean = lab.mean(axis=0)
-        cov = np.cov(lab.T) + np.diag([9.0, 1.0, 1.0])  # tight: unsure pixels count as wall (conservative)
-        self.icov = np.linalg.inv(cov)
+        self.clusters = self._fit_clusters(self._patch(frame, rect))
         return self
+
+    def refit(self, frame, rect=None, weight=0.3):
+        """Blends a fresh floor patch into the model (call when the patch is known to be floor)."""
+        new = self._fit_clusters(self._patch(frame, rect))
+        if not self.clusters:
+            self.clusters = new
+            return self
+        merged = []
+        for m_new, ic_new in new:
+            # pair each new cluster with the nearest old one and move it toward the new colour
+            i = int(np.argmin([np.linalg.norm(m - m_new) for m, _ in self.clusters]))
+            m_old, ic_old = self.clusters[i]
+            merged.append(((1 - weight) * m_old + weight * m_new, (1 - weight) * ic_old + weight * ic_new))
+        self.clusters = merged
+        return self
+
+    @property
+    def mean(self):           # kept for older callers: the main cluster's colour
+        return self.clusters[0][0] if self.clusters else None
 
     def mask(self, frame, horizon=None):
         """Boolean floor mask (True = floor). Rows above the horizon are never floor."""
         small = cv2.resize(frame, (frame.shape[1] // 2, frame.shape[0] // 2), interpolation=cv2.INTER_AREA)
         small = cv2.GaussianBlur(small, (5, 5), 0)
-        lab = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float64) - self.mean
-        d2 = np.einsum("ij,jk,ik->i", lab, self.icov, lab).reshape(small.shape[:2])
+        lab_all = cv2.cvtColor(small, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float64)
+        d2 = np.full(lab_all.shape[0], np.inf)
+        for mean, icov in self.clusters:
+            lab = lab_all - mean
+            d2 = np.minimum(d2, np.einsum("ij,jk,ik->i", lab, icov, lab))
+        d2 = d2.reshape(small.shape[:2])
         m = (d2 < self.thresh ** 2).astype(np.uint8)
         # Second cue: a strong, mostly horizontal edge (the foot of a wall, a block seam). Wood grain is
         # fine and low-contrast after blurring, so it stays below the threshold.

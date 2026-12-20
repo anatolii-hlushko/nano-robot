@@ -1,7 +1,10 @@
-"""Closed-loop driving: straight lines and turns measured by floor odometry, with a wall stop.
+"""Closed-loop driving on top of the mapper: straight lines and turns measured by floor odometry
+(with the map's wall-alignment heading correction), stopping before walls.
 
-The tank's tracks are open loop and uneven (it veers), and its speed changes with the battery.
+The tank's tracks are open loop and uneven (it veers) and its speed changes with the battery.
 These controllers send track commands at ~10 Hz and correct them from what the camera measures.
+When the camera can't see floor (nose close to a wall, mid-turn in a narrow corridor), a motor
+model bridges the gap; its speed and turn rate are learned online whenever odometry works.
 """
 import math
 import os
@@ -11,8 +14,6 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mcp"))
 from nanotank_mcp import DriveSocket  # noqa: E402  (the MCP server's WebSocket client)
 
-from floor import range_scan  # noqa: E402
-
 PERIOD = 0.1   # control period, s (the firmware stops after 0.5 s of silence)
 
 
@@ -20,12 +21,46 @@ def angle_diff(a, b):
     return (a - b + 180) % 360 - 180
 
 
+class MotorModel:
+    """Learned speed (cm/s) and spin rate (deg/s) at 100% power; scaled linearly with power."""
+
+    def __init__(self, cm_s=4.0, deg_s=120.0):
+        self.cm_s, self.deg_s = cm_s, deg_s
+
+    def predict(self, left, right, dt):
+        fwd = (left + right) / 200 * self.cm_s * dt
+        turn = (left - right) / 200 * self.deg_s * dt
+        return (0.0, fwd, turn)
+
+    def learn(self, left, right, dt, motion, rate=0.2):
+        if motion is None or dt <= 0:
+            return
+        _, dZ, dh = motion
+        fwd_cmd, turn_cmd = (left + right) / 200, (left - right) / 200
+        if abs(fwd_cmd) > 0.3 and abs(turn_cmd) < 0.15:
+            est = dZ / (fwd_cmd * dt)
+            if 0.5 < est < 15:
+                self.cm_s += rate * (est - self.cm_s)
+        if abs(turn_cmd) > 0.3 and abs(fwd_cmd) < 0.15:
+            est = dh / (turn_cmd * dt)
+            if 20 < est < 400:
+                self.deg_s += rate * (est - self.deg_s)
+
+
 class Driver:
-    def __init__(self, camera, odom, floor_model, log=print):
-        self.camera, self.odom, self.floor, self.log = camera, odom, floor_model, log
+    def __init__(self, camera, mapper, log=print):
+        self.camera, self.mapper, self.log = camera, mapper, log
         self.ws = DriveSocket()
+        self.motor = MotorModel()
         self.frame_idx = 0
-        self.lost = 0          # consecutive frames without an odometry fix
+        self.lost = 0                  # consecutive frames without an odometry fix
+        self.cmd = (0.0, 0.0)          # last track command, percent
+        self.t_last = time.time()
+        self.last_scan = []
+
+    @property
+    def pose(self):
+        return self.mapper.pose
 
     def close(self):
         try:
@@ -34,20 +69,24 @@ class Driver:
             self.ws.close()
 
     def send(self, left_pct, right_pct):
-        left = round(max(-100, min(100, left_pct)) * 2.55)
-        right = round(max(-100, min(100, right_pct)) * 2.55)
-        self.ws.send(left, right)
+        left_pct, right_pct = max(-100, min(100, left_pct)), max(-100, min(100, right_pct))
+        self.ws.send(round(left_pct * 2.55), round(right_pct * 2.55))
+        self.cmd = (left_pct, right_pct)
 
     def step(self):
-        """Grabs the next frame, updates odometry. Returns (frame, floor mask, motion or None)."""
-        self.frame_idx, _, frame = self.camera.latest(self.frame_idx)
-        mask = self.floor.mask(frame, self.odom.cam_full.horizon)
-        motion = self.odom.update(frame, mask)
+        """Grabs the next frame and updates the map. Returns (frame, scan, odometry motion or None)."""
+        self.frame_idx, t, frame = self.camera.latest(self.frame_idx)
+        dt, self.t_last = t - self.t_last, t
+        hint = self.motor.predict(*self.cmd, dt)
+        scan = self.mapper.process(frame, motion_hint=hint)
+        motion = self.mapper.odom.last
+        self.motor.learn(*self.cmd, dt, motion)
         self.lost = 0 if motion else self.lost + 1
-        return frame, mask, motion
+        self.last_scan = scan
+        return frame, scan, motion
 
-    def front_range(self, mask, half_width_deg=12):
-        scan = range_scan(mask, self.odom.cam_full)
+    @staticmethod
+    def front_range(scan, half_width_deg=12):
         ahead = [r for b, r, hit in scan if hit and abs(b) <= half_width_deg]
         return min(ahead) if ahead else 99.0
 
@@ -64,25 +103,25 @@ class Driver:
     def straight(self, dist_cm, speed=60, min_gap=6.0, timeout=12.0, kp=2.0, trim=0.0):
         """Drives dist_cm forward (negative = backward) holding the start heading.
 
-        Stops early when a wall is closer than min_gap ahead. trim (percent) is added to the left
-        track and taken from the right one, to cancel the tank's veer. Returns the distance driven.
+        Stops early when a wall is closer than min_gap ahead (a range of 0 means closer than the
+        camera can see, which also stops it). trim (percent) is added to the left track and taken
+        from the right one, to cancel the tank's veer. Returns (distance driven, reason).
         """
         self.step()
-        x0, y0, h0 = self.odom.pose
+        x0, y0, h0 = self.pose
         sign = 1 if dist_cm >= 0 else -1
         t_end = time.time() + timeout
-        driven, reason = 0.0, "timeout"
+        reason = "timeout"
         while time.time() < t_end:
-            frame, mask, motion = self.step()
-            x, y, h = self.odom.pose
-            driven = math.hypot(x - x0, y - y0)
-            if driven >= abs(dist_cm):
+            frame, scan, motion = self.step()
+            x, y, h = self.pose
+            if math.hypot(x - x0, y - y0) >= abs(dist_cm):
                 reason = "distance reached"
                 break
-            if sign > 0 and self.front_range(mask) < min_gap:
+            if sign > 0 and self.front_range(scan) < min_gap:
                 reason = "wall ahead"
                 break
-            if self.lost > 8:
+            if self.lost > 15:
                 reason = "odometry lost"
                 break
             err = angle_diff(h0, h)                    # positive: need to turn right
@@ -90,32 +129,31 @@ class Driver:
             self.send(sign * speed + trim + corr, sign * speed - trim - corr)
             time.sleep(max(0.0, PERIOD - 0.03))
         self.stop()
-        x, y, h = self.odom.pose
+        x, y, h = self.pose
         driven = math.hypot(x - x0, y - y0)
         self.log(f"straight: {driven:.1f} of {abs(dist_cm):.1f} cm ({reason}), heading drift {angle_diff(h, h0):+.1f} deg")
         return driven, reason
 
     def turn(self, angle_deg, speed=55, timeout=8.0, tol=3.0):
-        """Spins in place by angle_deg (clockwise positive), measured by odometry."""
+        """Spins in place by angle_deg (clockwise positive). Odometry measures it while the floor is
+        visible; the learned motor model fills the gaps when the camera faces a wall."""
         self.step()
-        h0 = self.odom.pose[2]
+        h0 = self.pose[2]
         target = (h0 + angle_deg) % 360
         t_end = time.time() + timeout
         reason = "timeout"
         while time.time() < t_end:
-            frame, mask, motion = self.step()
-            err = angle_diff(target, self.odom.pose[2])
+            self.step()
+            err = angle_diff(target, self.pose[2])
             if abs(err) <= tol:
                 reason = "angle reached"
-                break
-            if self.lost > 8:
-                reason = "odometry lost"
                 break
             s = speed if abs(err) > 20 else max(35, speed * abs(err) / 20)   # slow down near the target
             s = s if err > 0 else -s
             self.send(s, -s)
             time.sleep(max(0.0, PERIOD - 0.03))
         self.stop()
-        turned = angle_diff(self.odom.pose[2], h0)
-        self.log(f"turn: {turned:+.1f} of {angle_deg:+.1f} deg ({reason})")
+        turned = angle_diff(self.pose[2], h0)
+        self.log(f"turn: {turned:+.1f} of {angle_deg:+.1f} deg ({reason}); motor model "
+                 f"{self.motor.cm_s:.1f} cm/s, {self.motor.deg_s:.0f} deg/s")
         return turned, reason

@@ -8,7 +8,9 @@ import os
 
 from ..types import Detection
 
-MODEL_NAME = os.environ.get("FINDER_YOLO_MODEL", "yolov8s-worldv2.pt")
+_FINDER_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Weights live in the finder folder whatever the working directory (Ultralytics downloads them on first use).
+MODEL_NAME = os.environ.get("FINDER_YOLO_MODEL", os.path.join(_FINDER_DIR, "yolov8s-worldv2.pt"))
 _model = None
 _classes = None
 

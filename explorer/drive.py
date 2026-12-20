@@ -57,6 +57,18 @@ class Driver:
         self.cmd = (0.0, 0.0)          # last track command, percent
         self.t_last = time.time()
         self.last_scan = []
+        self.history = []              # recent (floor fraction just ahead, range ahead), for climb detection
+        self.detection = None          # set by the target watcher; stops the current move
+        self.abort = False             # set to stop everything (mission stop)
+
+    def climbing(self):
+        """True when the floor just ahead vanished within ~3 frames although no wall was close:
+        the tank's nose is riding up onto a block (or it was lifted). Walls approach gradually."""
+        h = self.history[-4:]
+        if len(h) < 4:
+            return False
+        (b0, r0), (b1, _r1) = h[0], h[-1]
+        return b0 >= 0.4 and b1 <= 0.05 and r0 >= 9.0
 
     @property
     def pose(self):
@@ -83,6 +95,7 @@ class Driver:
         self.motor.learn(*self.cmd, dt, motion)
         self.lost = 0 if motion else self.lost + 1
         self.last_scan = scan
+        self.history = (self.history + [(getattr(self.mapper, "last_bottom", 1.0), self.front_range(scan))])[-10:]
         return frame, scan, motion
 
     @staticmethod
@@ -121,6 +134,15 @@ class Driver:
             if sign > 0 and self.front_range(scan) < min_gap:
                 reason = "wall ahead"
                 break
+            if sign > 0 and self.climbing():
+                reason = "climbing"
+                break
+            if self.detection is not None and sign > 0:
+                reason = "target seen"
+                break
+            if self.abort:
+                reason = "aborted"
+                break
             if self.lost > 15:
                 reason = "odometry lost"
                 break
@@ -129,6 +151,11 @@ class Driver:
             self.send(sign * speed + trim + corr, sign * speed - trim - corr)
             time.sleep(max(0.0, PERIOD - 0.03))
         self.stop()
+        if reason == "climbing":            # back down the way it came, then report
+            self.send(-60, -60)
+            time.sleep(0.6)
+            self.stop()
+            self.history.clear()
         x, y, h = self.pose
         driven = math.hypot(x - x0, y - y0)
         self.log(f"straight: {driven:.1f} of {abs(dist_cm):.1f} cm ({reason}), heading drift {angle_diff(h, h0):+.1f} deg")
@@ -147,6 +174,9 @@ class Driver:
             err = angle_diff(target, self.pose[2])
             if abs(err) <= tol:
                 reason = "angle reached"
+                break
+            if self.abort:
+                reason = "aborted"
                 break
             s = speed if abs(err) > 20 else max(35, speed * abs(err) / 20)   # slow down near the target
             s = s if err > 0 else -s

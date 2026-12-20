@@ -39,9 +39,10 @@ class OccupancyGrid:
         for bearing, rng, hit in scan:
             a = math.radians(h + bearing)
             dx, dy = math.sin(a), math.cos(a)
-            if hit and rng <= 0:                      # wall closer than the bottom edge of the image
-                cx, cy = self.cell(x + dx * min_visible, y + dy * min_visible)
-                cv2.circle(occ, (int(cx), int(cy)), 1, 1, -1)
+            if hit and rng <= 0:
+                # Wall closer than the camera can see (< ~7.5 cm): we don't know where, so the map
+                # learns nothing from this ray. (The driver still uses it to stop.) Marking a wall
+                # at 7.5 cm here drew a fake ring of walls around the tank in narrow corridors.
                 continue
             far = rng if hit else min(rng, free_limit)
             start = min_visible / max(0.3, math.cos(math.radians(bearing)))
@@ -50,8 +51,9 @@ class OccupancyGrid:
                 c1 = self.cell(x + dx * (far - self.res), y + dy * (far - self.res))
                 cv2.line(free, (int(c0[0]), int(c0[1])), (int(c1[0]), int(c1[1])), 1, 1)
             if hit:
-                ce = self.cell(x + dx * rng, y + dy * rng)
-                cv2.circle(occ, (int(ce[0]), int(ce[1])), 1, 1, -1)
+                cc, cr = (int(v) for v in self.cell(x + dx * rng, y + dy * rng))
+                if 0 <= cc < self.n and 0 <= cr < self.n:
+                    occ[cr, cc] = 1                  # one cell: keeps walls thin, so corridors stay open
         # the tank's own footprint is free floor (the camera is ~back_offset cm ahead of its centre)
         hr = math.radians(h)
         cx, cy = self.cell(x - math.sin(hr) * back_offset, y - math.cos(hr) * back_offset)

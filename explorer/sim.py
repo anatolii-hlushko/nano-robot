@@ -90,6 +90,84 @@ def run(match, seed=1, manhattan=True):
     return err_xy, err_h, precision, m.corrections, out
 
 
+class SimRobot:
+    """Simulated tank with the same interface as drive.Driver: .mapper, .pose, .turn, .straight.
+
+    It moves in small steps, stops at walls (the tank's half-width is 2.2 cm), feeds the mapper
+    noisy odometry and ideal-plus-noise scans, and 'sees' a target within 25 cm in its field of
+    view with a clear line of sight. A simulated clock counts driving time.
+    """
+
+    def __init__(self, mapper, start=(0.0, 0.0, 0.0), target=None, maze=MAZE, seed=1, speed_cm_s=4.0, turn_deg_s=90.0):
+        random.seed(seed)
+        self.mapper, self.true, self.maze, self.target = mapper, start, maze, target
+        self.speed, self.turn_rate = speed_cm_s, turn_deg_s
+        self.sim_time = 0.0
+        self.detection = None
+        self.mapper.process_scan(cast(self.true, self.maze), None)
+
+    @property
+    def pose(self):
+        return self.mapper.pose
+
+    def _frame(self, truth_motion, meas):
+        self.true = compose(self.true, *truth_motion)
+        self.mapper.process_scan(cast(self.true, self.maze), meas)
+        self._look_for_target()
+
+    def _look_for_target(self):
+        if self.target is None or self.detection:
+            return
+        x, y, h = self.true
+        tx, ty = self.target
+        d = math.hypot(tx - x, ty - y)
+        bearing = (math.degrees(math.atan2(tx - x, ty - y)) - h + 180) % 360 - 180
+        if d < 25 and abs(bearing) < FOV and not self._blocked((x, y), (tx, ty)):
+            self.detection = {"bearing_deg": round(bearing, 1), "dist_cm": round(d, 1)}
+            self.mapper.add_detection("target", 0.9, bearing_deg=bearing, dist_cm=d)
+
+    def _blocked(self, a, b):
+        for x0, y0, x1, y1 in self.maze:
+            if _segments_cross(a, b, (x0, y0), (x1, y1)):
+                return True
+        return False
+
+    def _clearance(self, x, y):
+        return min(_seg_dist(x, y, s) for s in self.maze)
+
+    def turn(self, angle_deg, **_):
+        steps = max(1, int(abs(angle_deg) / 3.0))
+        a = angle_deg / steps
+        for _ in range(steps):
+            self._frame((0.0, 0.0, a), (random.gauss(0, 0.02), random.gauss(0, 0.02), a * 1.05 + 0.05 + random.gauss(0, 0.2)))
+            self.sim_time += abs(a) / self.turn_rate
+        return angle_deg, "angle reached"
+
+    def straight(self, dist_cm, min_gap=4.0, **_):
+        steps = max(1, int(abs(dist_cm) / 0.5))
+        d = dist_cm / steps
+        driven = 0.0
+        for _ in range(steps):
+            x, y, h = self.true
+            nx, ny = x + d * math.sin(math.radians(h)), y + d * math.cos(math.radians(h))
+            if self._clearance(nx, ny) < 1.8:   # tank half-width (~3.6 cm wide; real width not measured)
+                return driven, "wall ahead"
+            self._frame((0.0, d, 0.0), (random.gauss(0, 0.03), d * 0.97 + random.gauss(0, 0.03), 0.05 + random.gauss(0, 0.1)))
+            self.sim_time += abs(d) / self.speed
+            driven += abs(d)
+            if self.detection:
+                return driven, "target seen"
+        return driven, "distance reached"
+
+
+def _segments_cross(p1, p2, q1, q2):
+    def orient(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    d1, d2 = orient(q1, q2, p1), orient(q1, q2, p2)
+    d3, d4 = orient(p1, p2, q1), orient(p1, p2, q2)
+    return (d1 * d2 < 0) and (d3 * d4 < 0)
+
+
 def _seg_dist(px, py, s):
     x0, y0, x1, y1 = s
     ex, ey = x1 - x0, y1 - y0

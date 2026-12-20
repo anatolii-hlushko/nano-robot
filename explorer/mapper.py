@@ -39,6 +39,10 @@ class Mapper:
         self.out_dir = out_dir or os.path.join(PASSES_DIR, stamp)
         self._last_refit = 0.0
         self._last_insert = None
+        self.last_scan = []
+        self.last_bottom = 1.0
+        self.scale = 1.0              # odometry distance scale, learned from walls ahead
+        self._prev_ahead = None
 
     # --- per-frame processing ----------------------------------------------------------------
     def process(self, frame, motion_hint=None):
@@ -47,12 +51,13 @@ class Mapper:
         if self.floor is None:
             self.floor = FloorModel().fit(frame)       # first frame: the patch ahead is floor
         mask = self.floor.mask(frame, self.cam.horizon)
+        h, w = mask.shape
+        self.last_bottom = float(mask[int(h * 0.87):, int(w * 0.25):int(w * 0.75)].mean())  # floor just ahead
         scan = range_scan(mask, self.cam)
         motion = self.odom.update(frame, mask)
         if motion is None:
             motion = motion_hint
-        if motion is not None:
-            self.pose = compose(self.pose, *motion)
+        self._apply_motion(scan, motion)
         self._integrate(scan)
         self._maybe_refit(frame, scan)
         self.frames += 1
@@ -60,10 +65,27 @@ class Mapper:
 
     def process_scan(self, scan, motion):
         """Same as process() but from a ready scan and odometry motion (used by the simulator)."""
-        if motion is not None:
-            self.pose = compose(self.pose, *motion)
+        self._apply_motion(scan, motion)
         self._integrate(scan)
         self.frames += 1
+
+    @staticmethod
+    def _ahead(scan, half_deg=4.0):
+        rs = sorted(r for b, r, hit in scan if hit and r > 0 and abs(b) <= half_deg)
+        return rs[len(rs) // 2] if len(rs) >= 3 else None
+
+    def _apply_motion(self, scan, motion, rate=0.0):
+        """Applies odometry. Optionally (rate > 0) scales it by a factor learned from walls straight
+        ahead. Off by default: in simulation it lowered the find rate from 5/10 to 1/10."""
+        ahead = self._ahead(scan)
+        if motion is not None:
+            dX, dZ, dh = motion
+            if self._prev_ahead is not None and ahead is not None and abs(dh) < 0.5 and dZ > 0.2:
+                ratio = (self._prev_ahead - ahead) / dZ
+                if 0.7 < ratio < 1.3:
+                    self.scale += rate * (ratio - self.scale)
+            self.pose = compose(self.pose, dX * self.scale, dZ * self.scale, dh)
+        self._prev_ahead = ahead
 
     def _manhattan(self, scan, gain=0.5, max_offset=12.0, min_support=8):
         """Block mazes have walls in two perpendicular directions, aligned with the start corridor.
@@ -103,6 +125,7 @@ class Mapper:
         self.pose = (x, y, (h + gain * med) % 360)
 
     def _integrate(self, scan):
+        self.last_scan = scan
         if self.manhattan:
             self._manhattan(scan)
         if self.match and self.frames > 3:

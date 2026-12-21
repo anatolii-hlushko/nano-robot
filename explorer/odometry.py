@@ -79,6 +79,26 @@ class FloorOdometry:
         return self.last
 
 
+def view_offset(ref, cur, cam: CameraModel, work_width=200):
+    """Where the start view's centre appears in the current frame: (angle_deg, score).
+    angle > 0: the start view is still to the right, i.e. the turn (clockwise) hasn't reached it
+    yet. score is the normalised correlation (1 = identical). Used to spot the start view coming
+    back after a full spin, which is exactly 360 deg whatever the turn sensor says."""
+    size = (work_width, int(cam.height * work_width / cam.width))
+    sc = cam.scaled(*size)
+    def prep(img):
+        g = cv2.cvtColor(cv2.resize(img, size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        g = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(g)
+        return cv2.GaussianBlur(g, (3, 3), 0).astype(np.float32)
+    a, b = prep(ref), prep(cur)
+    w = size[0]
+    tpl = a[:, w // 4: 3 * w // 4]                       # centre half of the start view
+    res = cv2.matchTemplate(b, tpl, cv2.TM_CCOEFF_NORMED)
+    _, score, _, loc = cv2.minMaxLoc(res)
+    dx = (loc[0] + tpl.shape[1] / 2) - sc.cx             # where the start view's centre is now
+    return float(np.degrees(np.arctan(dx / sc.f))), float(score)
+
+
 class RotationEstimator:
     """Yaw from the whole image, for turning in place.
 
@@ -96,6 +116,9 @@ class RotationEstimator:
         self.prev = None
         self.last = None
         self.quality = 0
+        # correction learned by Driver.calibrate_turn (spin until the start view returns = 360 deg).
+        # Live on 20 Dec the raw reading was ~30-40% too large.
+        self.scale = 1.0
 
     def reset(self):
         self.prev = None
@@ -124,5 +147,5 @@ class RotationEstimator:
         if spread > max(1.0, 0.3 * abs(med)):
             return None                                  # features disagree: blur or parallax, don't trust it
         self.quality = int(ok.sum())
-        self.last = -med                                 # scene moves left when the camera turns right
+        self.last = -med * self.scale                    # scene moves left when the camera turns right
         return self.last

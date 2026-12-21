@@ -199,6 +199,45 @@ class Driver:
         self.log(f"straight: {driven:.1f} of {abs(dist_cm):.1f} cm ({reason}), heading drift {angle_diff(h, h0):+.1f} deg")
         return driven, reason
 
+    def calibrate_turn(self, step_deg=20, min_total=240, max_total=560, min_score=0.8):
+        # min_score: same-place matches scored >= 0.95 offline (blur, noise, lighting), different
+        # maze views <= 0.74 (two wall-filled corners), so 0.8 separates them
+        """Corrects the turn sensor: spins clockwise in steps until the start view comes back,
+        which is exactly 360 deg. scale *= 360 / (sensor's total). Then puts the heading back to the
+        start heading and clears the map drawn during the spin (it was drawn with the wrong angles).
+        Returns the new scale, or None if the start view was never recognised (scale unchanged)."""
+        from odometry import view_offset
+        rot = self.mapper.rot
+        frame, _, _ = self.step()
+        ref = frame.copy()
+        x0, y0, h0 = self.pose
+        total, cands = 0.0, []
+        while total < max_total and not self.abort:
+            turned, _ = self.turn(step_deg)
+            total += turned
+            if total < min_total:
+                continue
+            frame, _, _ = self.step()
+            off, score = view_offset(ref, frame, self.mapper.cam)
+            cands.append((score, total, off))
+            # past the best match: the score has dropped clearly below the best one seen
+            if len(cands) >= 3 and max(c[0] for c in cands) >= min_score and score < max(c[0] for c in cands) - 0.15:
+                break
+        good = [c for c in cands if c[0] >= min_score]
+        if not good:
+            self.log(f"turn calibration: start view not found after {total:.0f} deg (sensor); scale stays {rot.scale:.2f}")
+            return None
+        score, at_total, off = max(good)
+        true_at = 360.0 - off                       # the true turn when that frame was taken
+        new_scale = max(0.5, min(1.6, rot.scale * true_at / at_total))
+        # the true heading now: the turns after the matched frame, converted to the new scale
+        true_now = (true_at + (total - at_total) * new_scale / rot.scale) % 360
+        rot.scale = new_scale
+        self.mapper.reset_map(pose=(x0, y0, (h0 + true_now) % 360))
+        self.log(f"turn calibration: start view back at {at_total:.0f} deg (sensor) = {true_at:.0f} deg true "
+                 f"(match {score:.2f}); turn scale now {new_scale:.2f}")
+        return new_scale
+
     def turn(self, angle_deg, speed=45, timeout=8.0, tol=3.0):
         """Spins in place by angle_deg (clockwise positive). Odometry measures it while the floor is
         visible; the learned motor model fills the gaps when the camera faces a wall."""

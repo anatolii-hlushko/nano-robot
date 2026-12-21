@@ -166,12 +166,18 @@ class Explorer:
 
     # --- main loop ---------------------------------------------------------------------------
     def run(self):
+        if hasattr(self.robot, "calibrate_turn"):
+            # live tank: correct the turn sensor first (it read turns ~30-40% too large on 20 Dec,
+            # which rotated the map and drove the tank out of the maze). Spins once in place.
+            self.status = "calibrating turns"
+            self.robot.calibrate_turn()
         self.status = "looking around"
         # start: a full survey turn to find the surrounding walls, openings and objects before planning.
         # (It was a small sweep after a live spin corrupted the pose; turns are now measured from
         # whole-image rotation, which keeps a spin accurate.)
-        if not self.look_around():
-            self.sweep()
+        # full survey spin, even in a corridor: it finds the openings around the start. (On the live
+        # tank this is safe only after calibrate_turn; uncalibrated, the spin rotated the map.)
+        self.look_around(force=True)
         while self.time_left() > 0:
             if self._check_found():
                 self.status = "found"

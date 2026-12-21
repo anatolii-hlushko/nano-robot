@@ -52,6 +52,14 @@ class Mapper:
         self.scale = 1.0              # odometry distance scale, learned from walls ahead
         self._prev_ahead = None
 
+    def reset_map(self, pose=None):
+        """Fresh, empty map (same size and settings), keeping the floor model and odometry."""
+        self.grid = OccupancyGrid(self.grid.n * self.grid.res, self.grid.res)
+        if pose is not None:
+            self.pose = pose
+        self.route = [self.pose]
+        self._last_insert = None
+
     # --- per-frame processing ----------------------------------------------------------------
     def process(self, frame, motion_hint=None):
         """Feeds one camera frame. motion_hint = (dX, dZ, dh) from the motor model, used when the

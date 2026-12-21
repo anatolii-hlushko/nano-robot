@@ -16,3 +16,21 @@ Icon
 .Trashes
 .VolumeIcon.icns
 .com.apple.timemachine.donotpresent
+
+### Run outputs (generated; not for the public repo)
+# Python caches and model weights
+__pycache__/
+*.pyc
+*.pt
+# explorer: simulation batches, logs, 3D replay pages, debug images
+explorer/out/
+*.log
+# live missions: per-pass maps, photos and sightings, plus the drive client's dead-reckoning logs
+maze-map/passes/
+maze-map/route.csv
+maze-map/pose.json
+# finder test outputs
+finder/tests/out_*.jpg
+# Blender: renders, .blend/.glb built by cad/blender/build_tank.py, and Blender's backup files
+cad/blender/out/
+*.blend1

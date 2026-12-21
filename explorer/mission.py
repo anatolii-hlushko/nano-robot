@@ -20,9 +20,11 @@ from mapper import Mapper
 
 class Mission:
     def __init__(self, target, references=(), colors=None, time_budget_s=780.0, min_conf=0.35, verify=False,
-                 host="192.168.4.1", log=None, y_min=None, max_dist_cm=60.0, max_height_cm=15.0):
+                 host="192.168.4.1", log=None, y_min=None, max_dist_cm=60.0, max_height_cm=15.0,
+                 maze_size_cm=35.0):
         self.y_min = y_min
         self.max_dist_cm, self.max_height_cm = max_dist_cm, max_height_cm
+        self.maze_size_cm = maze_size_cm
         self.target, self.references, self.colors = target, list(references), colors
         self.budget, self.min_conf, self.verify, self.host = time_budget_s, min_conf, verify, host
         self.lines = []
@@ -64,7 +66,7 @@ class Mission:
             cam = CameraModel()
             self.camera = Camera(self.host).start()
             self.camera.latest(wait=6)                     # make sure frames arrive
-            self.mapper = Mapper(cam)
+            self.mapper = Mapper(cam, maze_size_cm=self.maze_size_cm)
             self.driver = Driver(self.camera, self.mapper, log=self.log)
             if self.target:
                 from detect import TargetWatcher           # needs the finder (torch) environment

@@ -8,6 +8,7 @@ it believes it drove, the map it builds over time (floor seen, walls, 'outside')
 """
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -48,10 +49,11 @@ def map_snapshot(grid, box, cell_cm=1.0):
 
 
 def record(seed=3, open_maze=True, start=(0.0, 2.0, 0.0), every=6, maze=None, target=TARGET, box=None, label=None):
+    size = math.hypot(box[2] - box[0], box[3] - box[1]) if box else 35.0
     if maze is None:
         maze = MAZE_OPEN if open_maze else MAZE
-    mapper = Mapper(out_dir=os.path.join(HERE, "out", "sim_viz"))
-    robot = SimRobot(mapper, start=start, target=target, seed=seed, maze=maze)
+    mapper = Mapper(out_dir=os.path.join(HERE, "out", "sim_viz"), maze_size_cm=size)
+    robot = SimRobot(mapper, start=start, target=target, seed=seed, maze=maze, max_hit=size + 5 if box else 40.0)
     frames, snaps = [], []
     box = (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8) if box else (-30.0, -35.0, 35.0, 40.0)
     orig = robot._frame

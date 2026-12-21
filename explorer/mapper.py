@@ -22,9 +22,13 @@ PASSES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 
 
 class Mapper:
-    def __init__(self, cam: CameraModel = None, size_cm=150.0, res_cm=0.5, match=False, out_dir=None, manhattan=True):
+    def __init__(self, cam: CameraModel = None, size_cm=150.0, res_cm=0.5, match=False, out_dir=None, manhattan=True,
+                 maze_size_cm=35.0):
         self.cam = cam or CameraModel()
         self.grid = OccupancyGrid(size_cm, res_cm)
+        # walls farther than this are the room, not the maze (sets where 'outside' starts). The real
+        # block maze is ~30 cm across; raise it for bigger mazes or a room.
+        self.maze_size_cm = maze_size_cm
         self.odom = FloorOdometry(self.cam)
         self.rot = RotationEstimator(self.cam)
         self.last_motion = None       # the motion actually applied last frame, and its source
@@ -157,7 +161,7 @@ class Mapper:
         moved = last is None or math.hypot(self.pose[0] - last[0], self.pose[1] - last[1]) > 0.7 or \
             abs((self.pose[2] - last[2] + 180) % 360 - 180) > 4 or self.frames % 10 == 0
         if moved:
-            self.grid.insert_scan(self.pose, scan)
+            self.grid.insert_scan(self.pose, scan, open_beyond=self.maze_size_cm)
             self._last_insert = self.pose
         if math.hypot(self.pose[0] - self.route[-1][0], self.pose[1] - self.route[-1][1]) > 0.5 or \
                 abs((self.pose[2] - self.route[-1][2] + 180) % 360 - 180) > 5:

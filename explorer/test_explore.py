@@ -33,9 +33,9 @@ def true_free_area(res=0.5):
     return n * res * res
 
 
-def run(target, name, seed=1, maze=None, start=(0.0, 0.0, 0.0)):
-    mapper = Mapper(out_dir=os.path.join(OUT, name))
-    robot = SimRobot(mapper, start=start, target=target, seed=seed, maze=maze or MAZE)
+def run(target, name, seed=1, maze=None, start=(0.0, 0.0, 0.0), maze_size=35.0, max_hit=40.0):
+    mapper = Mapper(out_dir=os.path.join(OUT, name), maze_size_cm=maze_size)
+    robot = SimRobot(mapper, start=start, target=target, seed=seed, maze=maze or MAZE, max_hit=max_hit)
     ex = Explorer(robot, time_budget_s=600, log=lambda s: None, clock=lambda: robot.sim_time)
     out = [False]
     orig = robot._frame
@@ -82,8 +82,10 @@ if __name__ == "__main__":
         for seed in range(1, n + 1):
             start = start0 or deep_starts[seed % len(deep_starts)]
             if maze == "gen":
-                segs, start, target, _ = make_maze(6, 5, seed=seed)
-                status, det, free, t, legs, err, low, rv = run(target, f"explore_gen_{seed}", seed, segs, start)
+                segs, start, target, box = make_maze(6, 5, seed=seed)
+                size = math.hypot(box[2] - box[0], box[3] - box[1])      # tell the mapper how big the maze is
+                status, det, free, t, legs, err, low, rv = run(target, f"explore_gen_{seed}", seed, segs, start,
+                                                               maze_size=size, max_hit=size + 5)
             else:
                 status, det, free, t, legs, err, low, rv = run((7.0, -3.5), f"explore_{label[:4]}_{seed}", seed, maze, start)
             rev.append(rv)

@@ -28,7 +28,7 @@ MAZE_OPEN = [s for s in MAZE if s != (-3.5, -2, 3.5, -2)] + [(-3.5, -2, -12, -2)
 FOV, RAYS, MAX_HIT, MIN_VISIBLE = 27.0, 100, 40.0, 7.85
 
 
-def cast(pose, segs=MAZE):
+def cast(pose, segs=MAZE, max_hit=MAX_HIT):
     x, y, h = pose
     scan = []
     for i in range(RAYS):
@@ -45,7 +45,7 @@ def cast(pose, segs=MAZE):
             u = ((x0 - x) * dy - (y0 - y) * dx) / den
             if t > 0 and 0 <= u <= 1 and (best is None or t < best):
                 best = t
-        if best is None or best > MAX_HIT:
+        if best is None or best > max_hit:
             scan.append((b, 60.0, False))
         elif best * math.cos(math.radians(b)) < MIN_VISIBLE:
             scan.append((b, 0.0, True))
@@ -100,13 +100,14 @@ class SimRobot:
     view with a clear line of sight. A simulated clock counts driving time.
     """
 
-    def __init__(self, mapper, start=(0.0, 0.0, 0.0), target=None, maze=MAZE, seed=1, speed_cm_s=4.0, turn_deg_s=90.0):
+    def __init__(self, mapper, start=(0.0, 0.0, 0.0), target=None, maze=MAZE, seed=1, speed_cm_s=4.0, turn_deg_s=90.0, max_hit=MAX_HIT):
         random.seed(seed)
         self.mapper, self.true, self.maze, self.target = mapper, start, maze, target
         self.speed, self.turn_rate = speed_cm_s, turn_deg_s
+        self.max_hit = max_hit                  # how far the camera finds a wall's foot, cm
         self.sim_time = 0.0
         self.detection = None
-        self.mapper.process_scan(cast(self.true, self.maze), None)
+        self.mapper.process_scan(cast(self.true, self.maze, self.max_hit), None)
 
     @property
     def pose(self):
@@ -114,7 +115,7 @@ class SimRobot:
 
     def _frame(self, truth_motion, meas):
         self.true = compose(self.true, *truth_motion)
-        self.mapper.process_scan(cast(self.true, self.maze), meas)
+        self.mapper.process_scan(cast(self.true, self.maze, self.max_hit), meas)
         self._look_for_target()
 
     def _look_for_target(self):

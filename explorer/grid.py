@@ -60,7 +60,7 @@ class OccupancyGrid:
             looks_out = not hit or rng > open_beyond
             far = min(free_limit, extent) if looks_out else rng
             if looks_out:
-                end = 45.0 if not hit else min(rng, 45.0)
+                end = open_beyond + 10.0 if not hit else min(rng, open_beyond + 10.0)
                 o_from = extent + 2.0
                 o0 = self.cell(x + dx * o_from, y + dy * o_from)
                 o1 = self.cell(x + dx * end, y + dy * end)

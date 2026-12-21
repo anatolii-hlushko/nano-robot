@@ -30,12 +30,14 @@ def main():
                    help="never go more than this many cm behind the start line (keeps the tank inside the maze)")
     p.add_argument("--max-dist", type=float, default=60.0, help="ignore sightings farther than this, cm (default 60)")
     p.add_argument("--max-height", type=float, default=15.0, help="ignore sightings taller than this, cm (default 15, toy-sized)")
+    p.add_argument("--maze-size", type=float, default=35.0,
+                   help="maze size, cm: walls farther than this count as the room outside (default 35, the block maze)")
     a = p.parse_args()
     if not a.target and not a.map_only:
         p.error("give a target, or --map-only")
     m = Mission(None if a.map_only else a.target, a.ref, [c for c in a.colors.split(",") if c] or None,
                 a.budget, a.min, a.verify, log=print, y_min=None if a.fence_behind is None else -a.fence_behind,
-                max_dist_cm=a.max_dist, max_height_cm=a.max_height).start()
+                max_dist_cm=a.max_dist, max_height_cm=a.max_height, maze_size_cm=a.maze_size).start()
     try:
         while m.state in ("idle", "running", "approaching target"):
             time.sleep(1)

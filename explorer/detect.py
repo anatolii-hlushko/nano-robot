@@ -31,8 +31,12 @@ def box_to_relative(box, cam):
     x0, y0, x1, y1 = box
     cx = (x0 + x1) / 2
     bearing = math.degrees(math.atan2(cx - cam.cx, cam.f))
-    g = cam.ground_from_pixel(cx, min(y1, cam.height - 1))
-    dist = math.hypot(*g) if g else 8.0      # box touches the bottom edge: closer than ~8 cm
+    if y1 >= cam.height - 2:
+        return bearing, 8.0                  # box touches the bottom edge: closer than ~8 cm
+    g = cam.ground_from_pixel(cx, y1)
+    # bottom at or above the horizon: it doesn't stand on our floor nearby (e.g. a toy on a shelf
+    # across the room). This used to fall back to 8 cm, which passed the distance filter.
+    dist = math.hypot(*g) if g else float("inf")
     return bearing, dist
 
 

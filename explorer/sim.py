@@ -151,7 +151,13 @@ class SimRobot:
         steps = max(1, int(abs(dist_cm) / 0.5))
         d = dist_cm / steps
         driven = 0.0
+        out_frames = 0
         for _ in range(steps):
+            if d > 0:                                   # same guard as the live driver
+                from drive import looking_out
+                out_frames = out_frames + 1 if looking_out(self.mapper.last_scan, self.mapper.maze_size_cm) else 0
+                if out_frames >= 2:
+                    return driven, "maze edge"
             x, y, h = self.true
             nx, ny = x + d * math.sin(math.radians(h)), y + d * math.cos(math.radians(h))
             if self._clearance(nx, ny) < 1.8:   # tank half-width (~3.6 cm wide; real width not measured)

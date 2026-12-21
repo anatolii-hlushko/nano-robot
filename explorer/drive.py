@@ -21,6 +21,25 @@ def angle_diff(a, b):
     return (a - b + 180) % 360 - 180
 
 
+# OFF: on real photos (20 Dec) the floor scan ends ~14 cm into the open room and flagged the
+# Luigi photo as 'outside', so this check is unreliable live until the floor model handles far floor.
+EDGE_GUARD = False
+
+
+def looking_out(scan, maze_size_cm, half_width_deg=8, share=0.7):
+    """True when the view straight ahead runs out of the maze: most central rays see floor past
+    the maze size (or to the horizon) with no wall. Inside the block maze a wall is always within
+    maze_size_cm ahead, so this doesn't depend on knowing the heading or the map: it's what the
+    camera sees right now. A range of 0 (wall too close to see) counts as a wall."""
+    if not EDGE_GUARD:
+        return False
+    centre = [(r, hit) for b, r, hit in scan or [] if abs(b) <= half_width_deg]
+    if not centre:
+        return False
+    open_rays = sum(1 for r, hit in centre if not hit or r > maze_size_cm)
+    return open_rays >= share * len(centre)
+
+
 class MotorModel:
     """Learned speed (cm/s) and spin rate (deg/s) at 100% power; scaled linearly with power."""
 
@@ -135,8 +154,15 @@ class Driver:
         sign = 1 if dist_cm >= 0 else -1
         t_end = time.time() + timeout
         reason = "timeout"
+        out_frames = 0
+        maze_size = getattr(self.mapper, "maze_size_cm", None)
         while time.time() < t_end:
             frame, scan, motion = self.step()
+            if sign > 0 and maze_size:
+                out_frames = out_frames + 1 if looking_out(scan, maze_size) else 0
+                if out_frames >= 2:                  # two frames in a row: not a one-frame glitch
+                    reason = "maze edge"
+                    break
             x, y, h = self.pose
             if math.hypot(x - x0, y - y0) >= abs(dist_cm):
                 reason = "distance reached"

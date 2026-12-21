@@ -52,3 +52,6 @@ time,x_cm,y_cm,heading_deg,command,photo
 21:00:16,8.6,-1.9,135,look:y2,026_y2.jpg
 21:00:17,8.6,-1.9,68,sl:100:450,
 21:00:17,8.6,-1.9,68,look:y3,027_y3.jpg
+23:24:12,8.6,-1.9,68,look:live_start,028_live_start.jpg
+23:26:06,8.6,-1.9,68,look:stopped,029_stopped.jpg
+23:26:56,8.6,-1.9,68,look:restart,030_restart.jpg

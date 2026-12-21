@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from drive import angle_diff
+from drive import angle_diff, looking_out
 from planner import plan_to_frontier
 
 
@@ -37,6 +37,8 @@ class Explorer:
         self.legs = 0
         self.last_driven = 0.0
         self.contacts = 0             # walls found by touch
+        self.edges = 0                # times it refused to drive out of the maze
+        self.outside_targets = []     # frontiers found to lie out of the maze (kept through retries)
 
     # --- helpers -----------------------------------------------------------------------------
     def time_left(self):
@@ -151,6 +153,12 @@ class Explorer:
         turn = angle_diff(bearing, h)
         if abs(turn) > 4:
             self._turn(turn)
+        mapper = self.robot.mapper
+        if looking_out(getattr(mapper, "last_scan", None), getattr(mapper, "maze_size_cm", 35.0)):
+            # facing out of the maze (the opening, or a heading error made the plan point outside):
+            # never drive this way, whatever the map says
+            self.last_driven = 0.0
+            return False, "maze edge"
         driven, reason = self.robot.straight(dist, min_gap=min_gap)
         self.last_driven = driven
         self.clear_behind += driven if reason != "climbing" else 0.0
@@ -162,13 +170,14 @@ class Explorer:
         # start: a full survey turn to find the surrounding walls, openings and objects before planning.
         # (It was a small sweep after a live spin corrupted the pose; turns are now measured from
         # whole-image rotation, which keeps a spin accurate.)
-        self.look_around(force=True)
+        if not self.look_around():
+            self.sweep()
         while self.time_left() > 0:
             if self._check_found():
                 self.status = "found"
                 break
             grid = self.robot.mapper.grid
-            wps, target = plan_to_frontier(grid, self.robot.pose, self.blacklist, y_min=self.y_min,
+            wps, target = plan_to_frontier(grid, self.robot.pose, self.blacklist + self.outside_targets, y_min=self.y_min,
                                            route=self.robot.mapper.route, prefer=self.current_target)
             self.current_target = target
             if wps is None and self.blacklist and self.retries < self.max_retries and \
@@ -185,6 +194,7 @@ class Explorer:
             self.status = f"leg {self.legs}: to frontier ({target[0]:.0f}, {target[1]:.0f}) via {len(wps)} waypoints"
             self.log(self.status)
             reached = True
+            reason = ""
             for wx, wy in wps[:3]:          # drive a few waypoints, then re-plan on the newer map
                 ok, reason = self.goto(wx, wy)
                 if self._check_found():
@@ -209,7 +219,11 @@ class Explorer:
             if math.hypot(target[0] - x, target[1] - y) < 2.5:
                 if not self.look_around():  # at the frontier: look from here (if there's room)
                     self.sweep()
-            if not reached:
+            if not reached and reason == "maze edge":
+                self.outside_targets.append(target)   # that frontier lies outside the maze: never again
+                self.edges += 1
+                self._turn(self.open_side() * 90)   # turn back toward the maze's open floor
+            elif not reached:
                 self.failures.append(target)
                 tries = sum(1 for fx, fy in self.failures if math.hypot(fx - target[0], fy - target[1]) < 3.0)
                 if tries >= 3:

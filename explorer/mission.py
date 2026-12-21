@@ -20,7 +20,9 @@ from mapper import Mapper
 
 class Mission:
     def __init__(self, target, references=(), colors=None, time_budget_s=780.0, min_conf=0.35, verify=False,
-                 host="192.168.4.1", log=None):
+                 host="192.168.4.1", log=None, y_min=None, max_dist_cm=60.0, max_height_cm=15.0):
+        self.y_min = y_min
+        self.max_dist_cm, self.max_height_cm = max_dist_cm, max_height_cm
         self.target, self.references, self.colors = target, list(references), colors
         self.budget, self.min_conf, self.verify, self.host = time_budget_s, min_conf, verify, host
         self.lines = []
@@ -68,8 +70,10 @@ class Mission:
                 from detect import TargetWatcher           # needs the finder (torch) environment
                 self.watcher = TargetWatcher(self.camera, cam, self.target, self.references, self.colors,
                                              self.min_conf, save_dir=self.mapper.out_dir, log=self.log,
-                                             on_found=self._on_found).start()
-            self.explorer = Explorer(self.driver, self.budget, log=self.log, clock=time.time)
+                                             on_found=self._on_found, max_dist_cm=self.max_dist_cm,
+                                             max_height_cm=self.max_height_cm).start()
+            threading.Thread(target=self._live_map, daemon=True).start()
+            self.explorer = Explorer(self.driver, self.budget, log=self.log, clock=time.time, y_min=self.y_min)
             status = self.explorer.run()
             photo = None
             if self.explorer.found:
@@ -95,6 +99,18 @@ class Mission:
                 self.driver.close()
             if self.camera:
                 self.camera.stop()
+
+    def _live_map(self, every_s=15.0):
+        """Writes live_map.png (and live_view.jpg, the current camera frame) while running."""
+        while self.state in ("running", "approaching target"):
+            time.sleep(every_s)
+            try:
+                os.makedirs(self.mapper.out_dir, exist_ok=True)
+                cv2.imwrite(os.path.join(self.mapper.out_dir, "live_map.png"), self.map_image())
+                _, _, frame = self.camera.latest(0, wait=0.5)
+                cv2.imwrite(os.path.join(self.mapper.out_dir, "live_view.jpg"), frame)
+            except Exception:
+                pass
 
     def _on_found(self, det):
         self.driver.detection = det

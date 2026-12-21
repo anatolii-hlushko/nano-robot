@@ -16,7 +16,7 @@ import numpy as np
 from floor import FloorModel, range_scan
 from geometry import CameraModel, compose
 from grid import OccupancyGrid
-from odometry import FloorOdometry
+from odometry import FloorOdometry, RotationEstimator
 
 PASSES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "maze-map", "passes")
 
@@ -26,6 +26,9 @@ class Mapper:
         self.cam = cam or CameraModel()
         self.grid = OccupancyGrid(size_cm, res_cm)
         self.odom = FloorOdometry(self.cam)
+        self.rot = RotationEstimator(self.cam)
+        self.last_motion = None       # the motion actually applied last frame, and its source
+        self.last_source = None
         self.floor = None
         self.match = match
         self.manhattan = manhattan
@@ -41,6 +44,7 @@ class Mapper:
         self._last_insert = None
         self.last_scan = []
         self.last_bottom = 1.0
+        self.spinning = False         # set by the driver while turning in place: keep only the heading change
         self.scale = 1.0              # odometry distance scale, learned from walls ahead
         self._prev_ahead = None
 
@@ -54,9 +58,22 @@ class Mapper:
         h, w = mask.shape
         self.last_bottom = float(mask[int(h * 0.87):, int(w * 0.25):int(w * 0.75)].mean())  # floor just ahead
         scan = range_scan(mask, self.cam)
-        motion = self.odom.update(frame, mask)
-        if motion is None:
-            motion = motion_hint
+        floor_motion = self.odom.update(frame, mask)
+        yaw = self.rot.update(frame)
+        if self.spinning:
+            # turning in place: whole-image rotation is the reliable measure; floor odometry
+            # barely sees floor in narrow corridors and its turns were wrong by up to 180 deg live
+            if yaw is not None:
+                motion, src = (0.0, 0.0, yaw), "rotation"
+            elif floor_motion is not None:
+                motion, src = (0.0, 0.0, floor_motion[2]), "floor"
+            else:
+                motion, src = motion_hint, "motor model"
+        elif floor_motion is not None:
+            motion, src = floor_motion, "floor"
+        else:
+            motion, src = motion_hint, "motor model"
+        self.last_motion, self.last_source = motion, src
         self._apply_motion(scan, motion)
         self._integrate(scan)
         self._maybe_refit(frame, scan)
@@ -80,6 +97,8 @@ class Mapper:
         ahead = self._ahead(scan)
         if motion is not None:
             dX, dZ, dh = motion
+            if self.spinning:
+                dX, dZ = 0.0, 0.0
             if self._prev_ahead is not None and ahead is not None and abs(dh) < 0.5 and dZ > 0.2:
                 ratio = (self._prev_ahead - ahead) / dZ
                 if 0.7 < ratio < 1.3:

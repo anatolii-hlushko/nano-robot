@@ -77,3 +77,52 @@ class FloorOdometry:
         self.last = (dX, dZ, dh)
         self.pose = compose(self.pose, dX, dZ, dh)
         return self.last
+
+
+class RotationEstimator:
+    """Yaw from the whole image, for turning in place.
+
+    A pure rotation shifts every point by the same angle whatever its distance, so walls, blocks
+    and the room all count, not just the floor (which the camera barely sees when turning in a
+    narrow corridor). Each tracked feature gives an angle change atan((u - cx) / f); the median
+    over many features is the camera's yaw change. The camera sits ~2.5 cm ahead of the turning
+    centre, so very close walls add some parallax; the median keeps that small.
+    """
+
+    def __init__(self, cam: CameraModel, work_width=400, min_tracks=12):
+        self.cam = cam.scaled(work_width, int(cam.height * work_width / cam.width))
+        self.size = (self.cam.width, self.cam.height)
+        self.min_tracks = min_tracks
+        self.prev = None
+        self.last = None
+        self.quality = 0
+
+    def reset(self):
+        self.prev = None
+
+    def update(self, frame):
+        """Returns the yaw change (deg, clockwise positive) since the previous frame, or None."""
+        gray = cv2.cvtColor(cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
+        prev, self.prev = self.prev, gray
+        self.last, self.quality = None, 0
+        if prev is None:
+            return None
+        pts = cv2.goodFeaturesToTrack(prev, maxCorners=300, qualityLevel=0.005, minDistance=6)
+        if pts is None or len(pts) < self.min_tracks:
+            return None
+        nxt, st, _ = cv2.calcOpticalFlowPyrLK(prev, gray, pts, None, winSize=(25, 25), maxLevel=4)
+        ok = st.reshape(-1) == 1
+        if ok.sum() < self.min_tracks:
+            return None
+        u0 = pts.reshape(-1, 2)[ok][:, 0]
+        u1 = nxt.reshape(-1, 2)[ok][:, 0]
+        cx, f = self.cam.cx, self.cam.f
+        d = np.degrees(np.arctan((u1 - cx) / f) - np.arctan((u0 - cx) / f))
+        med = float(np.median(d))
+        spread = float(np.median(np.abs(d - med)))
+        if spread > max(1.0, 0.3 * abs(med)):
+            return None                                  # features disagree: blur or parallax, don't trust it
+        self.quality = int(ok.sum())
+        self.last = -med                                 # scene moves left when the camera turns right
+        return self.last

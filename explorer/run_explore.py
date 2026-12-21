@@ -26,11 +26,16 @@ def main():
     p.add_argument("--min", type=float, default=0.35)
     p.add_argument("--verify", action="store_true", help="confirm the final photo with the vision LLM")
     p.add_argument("--map-only", action="store_true")
+    p.add_argument("--fence-behind", type=float, default=None,
+                   help="never go more than this many cm behind the start line (keeps the tank inside the maze)")
+    p.add_argument("--max-dist", type=float, default=60.0, help="ignore sightings farther than this, cm (default 60)")
+    p.add_argument("--max-height", type=float, default=15.0, help="ignore sightings taller than this, cm (default 15, toy-sized)")
     a = p.parse_args()
     if not a.target and not a.map_only:
         p.error("give a target, or --map-only")
     m = Mission(None if a.map_only else a.target, a.ref, [c for c in a.colors.split(",") if c] or None,
-                a.budget, a.min, a.verify, log=print).start()
+                a.budget, a.min, a.verify, log=print, y_min=None if a.fence_behind is None else -a.fence_behind,
+                max_dist_cm=a.max_dist, max_height_cm=a.max_height).start()
     try:
         while m.state in ("idle", "running", "approaching target"):
             time.sleep(1)

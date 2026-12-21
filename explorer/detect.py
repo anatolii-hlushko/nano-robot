@@ -16,6 +16,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "finder"))
 
 
+def plausible(box, cam, max_dist_cm=60.0, max_height_cm=15.0):
+    """A toy on the maze floor: near (inside the maze) and small. Rejects people, furniture and
+    toys out in the room, which the open-vocabulary detector also calls 'person'. On today's live
+    frames the false sightings were 112-187 cm away and 25-35 cm tall; Luigi was 8-11 cm, 3-7 cm."""
+    x0, y0, x1, y1 = box
+    bearing, dist = box_to_relative(box, cam)
+    height = (y1 - y0) / cam.f * dist
+    return dist <= max_dist_cm and height <= max_height_cm, dist, height
+
+
 def box_to_relative(box, cam):
     """Bearing (deg, clockwise) and floor distance (cm) of a detected object from its box bottom."""
     x0, y0, x1, y1 = box
@@ -28,7 +38,8 @@ def box_to_relative(box, cam):
 
 class TargetWatcher:
     def __init__(self, camera, cam_model, target, references=(), colors=None, min_conf=0.35,
-                 interval=0.3, save_dir=None, log=print, on_found=None):
+                 interval=0.3, save_dir=None, log=print, on_found=None, max_dist_cm=60.0, max_height_cm=15.0):
+        self.max_dist_cm, self.max_height_cm = max_dist_cm, max_height_cm   # size/distance of a plausible target
         from finder.core import Finder           # imported here so the explorer runs without torch
         from finder import sources
         self.finder = Finder(min_confidence=min_conf)
@@ -37,6 +48,7 @@ class TargetWatcher:
         self.interval, self.save_dir, self.log, self.on_found = interval, save_dir, log, on_found
         self.found = None
         self.checks = 0
+        self.rejected = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -66,6 +78,13 @@ class TargetWatcher:
                 time.sleep(self.interval)
                 continue
             if res.found:
+                ok, d_est, h_est = plausible(res.best.box, self.cam, self.max_dist_cm, self.max_height_cm)
+                if not ok:
+                    self.rejected += 1
+                    if self.rejected <= 5:
+                        self.log(f"ignored a '{res.best.label}' {d_est:.0f} cm away, ~{h_est:.0f} cm tall: outside the size/distance limits")
+                    time.sleep(self.interval)
+                    continue
                 bearing, dist = box_to_relative(res.best.box, self.cam)
                 photo = ""
                 if self.save_dir:

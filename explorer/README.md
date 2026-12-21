@@ -51,6 +51,21 @@ with 3% distance and 5% turn errors. Full search finds the target hidden at the 
 maze in 12/20 runs (mean 67 s of driving); the misses get stuck at a 5 cm gap that leaves the
 3.6 cm simulated tank only 0.7 cm each side.
 
+## Fixes after the first live run (2026-12-20)
+
+- **Turns** are measured from whole-image rotation (`odometry.RotationEstimator`), not the floor:
+  a pure turn shifts every point by the same angle whatever its distance, so walls count too.
+  Live, floor-only turn measurement was off by up to 180 deg in 7 cm corridors. Turns run at 45%.
+- **Wall-ahead stop** looks only at the central +-6 deg and needs most of those rays blocked; a side
+  wall at the edge of the view no longer stops the tank.
+- **Getting unstuck** reverses only along the tank's own straight track (max 2 cm; the camera can't
+  see behind, so a blind reverse could push into a wall), then turns toward the side with more open
+  floor in the map and re-plans.
+- **Staying inside**: rays that see floor all the way to the horizon look out of the maze (every
+  corridor ends in a wall within range); cells beyond 15 cm along them, seen 3+ times, become
+  'outside' (light blue on the map) and are never planned into. `--fence-behind CM` additionally
+  forbids anything behind the start line, if the tank starts facing into the maze.
+
 ## Known limits (to check live)
 
 - The camera sees nothing closer than ~7.5 cm (it sits 3 cm up, looking level). In 7 cm corridors it is

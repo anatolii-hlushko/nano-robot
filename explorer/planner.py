@@ -52,7 +52,16 @@ def cost_map(grid, wall_cost=6.0, wall_falloff_cm=1.0, radius_cm=None):
         beyond = np.maximum(0.0, dist - r)
         cost += wall_cost * np.exp(-beyond / wall_falloff_cm)
     cost[~traversable(grid, allow_unknown=True, radius_cm=radius_cm)] = np.inf
+    cost[outside_zone(grid)] = np.inf          # never plan out of the maze
     return cost
+
+
+def outside_zone(grid, margin_cm=2.0):
+    out = grid.outside_mask().astype(np.uint8) if hasattr(grid, "outside_mask") else None
+    if out is None or not out.any():
+        return np.zeros(grid.logodds.shape, bool)
+    k = int(margin_cm / grid.res) * 2 + 1
+    return cv2.dilate(out, np.ones((k, k), np.uint8)) > 0
 
 
 def frontier_cells(grid, min_unknown_cm2=6.0):
@@ -63,7 +72,11 @@ def frontier_cells(grid, min_unknown_cm2=6.0):
     back and forth for nothing.
     """
     free = grid.free_mask().astype(np.uint8)
-    unknown = ((np.abs(grid.logodds) <= 0.6) | ((grid.logodds > 0.6) & (grid.logodds < CONFIRMED_WALL))).astype(np.uint8)
+    # Unseen = never covered by any scan. (Using 'evidence near zero' let noisy, already-seen cells
+    # flip back to unknown, which recreated frontiers in visited places and pulled the tank back.)
+    # ...but a cell glimpsed only once or twice with weak evidence is still worth a look: treating it
+    # as seen made gaps seen at a glance (like T1) into dead ends. Seen 3+ times = settled.
+    unknown = ((grid.seen_from == 0) | ((np.abs(grid.logodds) <= 0.6) & (grid.seen_from < 3))).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(unknown, connectivity=4)
     big = np.zeros_like(unknown)
     min_cells = min_unknown_cm2 / grid.res ** 2
@@ -76,7 +89,7 @@ def frontier_cells(grid, min_unknown_cm2=6.0):
 
 def frontier_targets(grid, min_cells=4):
     """Groups frontier cells; returns [(col, row, size)] with the goal cell inside traversable space."""
-    fr = frontier_cells(grid).astype(np.uint8)
+    fr = (frontier_cells(grid) & ~outside_zone(grid)).astype(np.uint8)
     trav = traversable(grid)
     occ = grid.occupied_mask().astype(np.uint8)
     wall_dist = cv2.distanceTransform(1 - occ, cv2.DIST_L2, 5) if occ.any() else np.full(occ.shape, 1e3, np.float32)
@@ -165,26 +178,54 @@ def _line_clear(trav, a, b):
     return bool(trav[ys, xs].all())
 
 
+MIN_GAIN_CM2 = 12.0      # a frontier must border at least this much unseen floor area to be worth a trip
+
+
+def expected_gain(grid, wx, wy, radius_cm=8.0, outside=None):
+    """Unseen area (cm^2) within radius of a frontier goal, excluding walls and the outside zone."""
+    c, r = (int(round(v)) for v in grid.cell(wx, wy))
+    k = int(radius_cm / grid.res)
+    r0, r1, c0, c1 = max(0, r - k), min(grid.n, r + k + 1), max(0, c - k), min(grid.n, c + k + 1)
+    unknown = (grid.seen_from[r0:r1, c0:c1] == 0) | \
+        ((np.abs(grid.logodds[r0:r1, c0:c1]) <= 0.6) & (grid.seen_from[r0:r1, c0:c1] < 3))
+    if outside is None:
+        outside = outside_zone(grid)
+    unknown &= ~outside[r0:r1, c0:c1]
+    yy, xx = np.mgrid[r0:r1, c0:c1]
+    unknown &= (yy - r) ** 2 + (xx - c) ** 2 <= k * k
+    return float(unknown.sum()) * grid.res ** 2
+
+
 SQUEEZE_RADII = (TANK_HALF_WIDTH + MARGIN, 1.4, 1.0)   # normal clearance, then squeeze through tight gaps
 
 
-def plan_to_frontier(grid, pose, blacklist=(), min_cells=8, turn_weight=0.04):
+def plan_to_frontier(grid, pose, blacklist=(), min_cells=8, turn_weight=0.04, y_min=None, route=None, prefer=None):
     """Plans with normal clearance; if nothing is reachable, retries with less (squeeze mode)."""
     for radius in SQUEEZE_RADII:
-        wps, target = _plan(grid, pose, blacklist, min_cells, turn_weight, radius)
+        wps, target = _plan(grid, pose, blacklist, min_cells, turn_weight, radius, y_min, route, prefer)
         if wps is not None:
             return wps, target
     return None, None
 
 
-def _plan(grid, pose, blacklist, min_cells, turn_weight, radius):
+def _plan(grid, pose, blacklist, min_cells, turn_weight, radius, y_min=None, route=None, prefer=None):
     """Picks the frontier with the best (size / path length) and returns (waypoints_world, target) or (None, None)."""
     trav = traversable(grid, allow_unknown=True, radius_cm=radius)
     cost = cost_map(grid, radius_cm=radius)
+    out_zone = outside_zone(grid)
+    if y_min is not None:
+        # boundary: nothing behind the start line (the maze entrance) may be planned through or targeted
+        row_limit = int((grid.y1 - min(y_min, pose[1] - 4.0)) / grid.res)   # never fence in the tank itself
+        cost[max(0, row_limit):, :] = np.inf
     sx, sy = (int(round(v)) for v in grid.cell(pose[0], pose[1]))
     best = None
     for gx, gy, size in frontier_targets(grid, min_cells):
         wx, wy = grid.world(gx, gy)
+        gain = expected_gain(grid, wx, wy, outside=out_zone)
+        if gain < MIN_GAIN_CM2:
+            continue                                # a sliver along a wall or a drift hole: nothing new to see
+        if y_min is not None and wy < y_min:
+            continue
         if any(math.hypot(wx - bx, wy - by) < 3.0 for bx, by in blacklist):
             continue
         straight = math.hypot(gx - sx, gy - sy) * grid.res
@@ -198,7 +239,12 @@ def _plan(grid, pose, blacklist, min_cells, turn_weight, radius):
         first = path[min(len(path) - 1, int(3 / grid.res))]
         fx, fy = grid.world(*first)
         turn = abs((math.degrees(math.atan2(fx - pose[0], fy - pose[1])) - pose[2] + 180) % 360 - 180)
-        score = size ** 0.5 / (length + 5.0) / (1.0 + turn_weight * turn)
+        # value = how much unseen area it should reveal; cost = path length, turning, and having been
+        # there already (the route passing close by means the camera has looked from there)
+        visits = 0 if not route else sum(1 for rx, ry, _ in route[::3] if math.hypot(rx - wx, ry - wy) < 5.0)
+        score = gain ** 0.5 / (length + 5.0) / (1.0 + turn_weight * turn) / (1.0 + 0.15 * visits)
+        if prefer is not None and math.hypot(wx - prefer[0], wy - prefer[1]) < 4.0:
+            score *= 3.0                              # stick with the current target: no swinging between two
         if best is None or score > best[0]:
             best = (score, path, (wx, wy))
     if best is None:

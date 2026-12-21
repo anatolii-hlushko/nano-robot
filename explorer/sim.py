@@ -23,6 +23,8 @@ MAZE = [  # wall segments (x0, y0, x1, y1), cm
     (-3.5, -2, -3.5, 29), (-3.5, 29, 18, 29), (18, 29, 18, -6), (18, -6, 3.5, -6),
     (3.5, -6, 3.5, 24), (3.5, 24, 11, 24), (11, 24, 11, -1), (-3.5, -2, 3.5, -2),
 ]
+# Same maze, but corridor A's end is the entrance: open to the room (no walls beyond it).
+MAZE_OPEN = [s for s in MAZE if s != (-3.5, -2, 3.5, -2)] + [(-3.5, -2, -12, -2), (3.5, -6, 3.5, -2)]
 FOV, RAYS, MAX_HIT, MIN_VISIBLE = 27.0, 100, 40.0, 7.85
 
 
@@ -138,8 +140,9 @@ class SimRobot:
     def turn(self, angle_deg, **_):
         steps = max(1, int(abs(angle_deg) / 3.0))
         a = angle_deg / steps
+        scale = random.uniform(0.90, 1.10)          # each turn measured up to 10% off (whole-image rotation estimate; floor-only was far worse live)
         for _ in range(steps):
-            self._frame((0.0, 0.0, a), (random.gauss(0, 0.02), random.gauss(0, 0.02), a * 1.05 + 0.05 + random.gauss(0, 0.2)))
+            self._frame((0.0, 0.0, a), (random.gauss(0, 0.02), random.gauss(0, 0.02), a * scale + random.gauss(0, 0.3)))
             self.sim_time += abs(a) / self.turn_rate
         return angle_deg, "angle reached"
 
@@ -158,6 +161,89 @@ class SimRobot:
             if self.detection:
                 return driven, "target seen"
         return driven, "distance reached"
+
+
+def make_maze(cols=6, rows=5, cell=8.0, seed=0, loops=0.12):
+    """A random block maze: cols x rows corridor cells, each `cell` cm wide (the Mega Bloks maze
+    is ~7-8 cm). A depth-first 'perfect' maze, plus a share of extra openings (loops) so there is
+    more than one way round. The tank starts in the bottom-left cell facing +y; Luigi stands in
+    the cell farthest from it by path length, against that cell's back wall.
+
+    Returns (segments, start pose, target, box) with box = (x0, y0, x1, y1) of the outer wall."""
+    rnd = random.Random(seed)
+    x0, y0 = -cell / 2, -cell / 2                       # start cell centre at (0, 0)
+    # walls between cells: h[r][c] = wall on the top of cell (c, r); v[r][c] = wall right of it
+    h = [[True] * cols for _ in range(rows)]
+    v = [[True] * cols for _ in range(rows)]
+    seen = {(0, 0)}
+    stack = [(0, 0)]
+    while stack:
+        c, r = stack[-1]
+        nb = [(c + dc, r + dr) for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1))
+              if 0 <= c + dc < cols and 0 <= r + dr < rows and (c + dc, r + dr) not in seen]
+        if not nb:
+            stack.pop()
+            continue
+        nc, nr = rnd.choice(nb)
+        if nr == r:
+            v[r][min(c, nc)] = False
+        else:
+            h[min(r, nr)][c] = False
+        seen.add((nc, nr))
+        stack.append((nc, nr))
+    inner = [("h", r, c) for r in range(rows - 1) for c in range(cols) if h[r][c]] + \
+            [("v", r, c) for r in range(rows) for c in range(cols - 1) if v[r][c]]
+    for kind, r, c in rnd.sample(inner, int(loops * len(inner))):
+        (h if kind == "h" else v)[r][c] = False
+
+    def open_to(c, r):
+        out = []
+        if c + 1 < cols and not v[r][c]: out.append((c + 1, r))
+        if c > 0 and not v[r][c - 1]: out.append((c - 1, r))
+        if r + 1 < rows and not h[r][c]: out.append((c, r + 1))
+        if r > 0 and not h[r - 1][c]: out.append((c, r - 1))
+        return out
+    dist, queue = {(0, 0): 0}, [(0, 0)]
+    for cur in queue:
+        for n in open_to(*cur):
+            if n not in dist:
+                dist[n] = dist[cur] + 1
+                queue.append(n)
+    far = max(dist, key=dist.get)
+
+    segs = []
+    for r in range(rows):                                # horizontal walls, merged along each row line
+        for line_r, wall in ((r, [h[r][c] if r < rows - 1 else True for c in range(cols)]),):
+            pass
+    def runs(flags):
+        out, start = [], None
+        for i, f in enumerate(flags + [False]):
+            if f and start is None:
+                start = i
+            if not f and start is not None:
+                out.append((start, i))
+                start = None
+        return out
+    for r in range(-1, rows):                            # line above row r (r = -1: bottom edge)
+        flags = [True] * cols if r in (-1, rows - 1) else [h[r][c] for c in range(cols)]
+        y = y0 + (r + 1) * cell
+        segs += [(x0 + a * cell, y, x0 + b * cell, y) for a, b in runs(flags)]
+    for c in range(-1, cols):                            # line right of column c (c = -1: left edge)
+        flags = [True] * rows if c in (-1, cols - 1) else [v[r][c] for r in range(rows)]
+        x = x0 + (c + 1) * cell
+        segs += [(x, y0 + a * cell, x, y0 + b * cell) for a, b in runs(flags)]
+
+    fc, fr = far
+    cx, cy = x0 + (fc + 0.5) * cell, y0 + (fr + 0.5) * cell
+    # put Luigi against a closed side of that cell (it is a dead end or a corner, usually)
+    for dx, dy, closed in ((0, 1, fr == rows - 1 or h[fr][fc]), (1, 0, fc == cols - 1 or v[fr][fc]),
+                           (0, -1, fr == 0 or h[fr - 1][fc]), (-1, 0, fc == 0 or v[fr][fc - 1])):
+        if closed:
+            target = (cx + dx * cell * 0.3, cy + dy * cell * 0.3)
+            break
+    else:
+        target = (cx, cy)
+    return segs, (0.0, 0.0, 0.0), target, (x0, y0, x0 + cols * cell, y0 + rows * cell)
 
 
 def _segments_cross(p1, p2, q1, q2):

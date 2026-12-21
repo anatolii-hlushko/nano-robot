@@ -22,6 +22,12 @@ class OccupancyGrid:
         self.y1 = origin[1] + size_cm / 2       # world y of the top edge
         self.logodds = np.zeros((self.n, self.n), np.float32)
         self.seen_from = np.zeros((self.n, self.n), np.uint8)   # count of distinct poses that saw the cell
+        # 'Outside' evidence: in a block maze every corridor ends in a wall within camera range, so a
+        # ray that sees floor all the way to the horizon is looking out through an opening.
+        self.outside_hits = np.zeros((self.n, self.n), np.uint8)
+        # Walls found by touch: the tank stopped against something it couldn't see (a wall end in the
+        # camera's blind zone while rounding a corner). Scans never clear these.
+        self.contacts = np.zeros((self.n, self.n), bool)
 
     # --- coordinates -------------------------------------------------------------------------
     def cell(self, x, y):
@@ -31,11 +37,18 @@ class OccupancyGrid:
         return self.x0 + col * self.res, self.y1 - row * self.res
 
     # --- updates -----------------------------------------------------------------------------
-    def insert_scan(self, pose, scan, min_visible=7.5, free_limit=30.0, robot_radius=2.5, back_offset=2.5):
+    def insert_scan(self, pose, scan, min_visible=7.5, free_limit=30.0, robot_radius=2.5, back_offset=2.5, open_beyond=35.0):
         """pose: camera (x, y, h). scan: [(bearing_deg, range_cm, hit)] from floor.range_scan."""
         x, y, h = pose
         free = np.zeros_like(self.logodds, np.uint8)
+        outside = np.zeros_like(self.logodds, np.uint8)
         occ = np.zeros_like(self.logodds, np.uint8)
+        # How far the maze reaches in this view: the farthest maze-wall hit (maze walls are within
+        # open_beyond; room objects are farther). Along a ray that looks out (floor to the horizon,
+        # or only far objects), floor up to this extent is maze and beyond it is outside. Looking
+        # down a corridor at its exit, the side walls run up to the exit, so 'outside' starts there.
+        maze_hits = [r for b, r, hit in scan if hit and 0 < r <= open_beyond]
+        extent = max(maze_hits) if maze_hits else min_visible
         for bearing, rng, hit in scan:
             a = math.radians(h + bearing)
             dx, dy = math.sin(a), math.cos(a)
@@ -44,7 +57,14 @@ class OccupancyGrid:
                 # learns nothing from this ray. (The driver still uses it to stop.) Marking a wall
                 # at 7.5 cm here drew a fake ring of walls around the tank in narrow corridors.
                 continue
-            far = rng if hit else min(rng, free_limit)
+            looks_out = not hit or rng > open_beyond
+            far = min(free_limit, extent) if looks_out else rng
+            if looks_out:
+                end = 45.0 if not hit else min(rng, 45.0)
+                o_from = extent + 2.0
+                o0 = self.cell(x + dx * o_from, y + dy * o_from)
+                o1 = self.cell(x + dx * end, y + dy * end)
+                cv2.line(outside, (int(o0[0]), int(o0[1])), (int(o1[0]), int(o1[1])), 1, 1)
             start = min_visible / max(0.3, math.cos(math.radians(bearing)))
             if far > start:
                 c0 = self.cell(x + dx * start, y + dy * start)
@@ -64,6 +84,7 @@ class OccupancyGrid:
         np.clip(self.logodds, L_MIN, L_MAX, out=self.logodds)
         seen = (free > 0) | (occ > 0)
         self.seen_from[seen] = np.minimum(255, self.seen_from[seen].astype(np.int16) + 1).astype(np.uint8)
+        self.outside_hits[outside > 0] = np.minimum(255, self.outside_hits[outside > 0].astype(np.int16) + 1).astype(np.uint8)
 
     # --- scan matching -----------------------------------------------------------------------
     def _likelihood_field(self, sigma_cm=1.0):
@@ -107,11 +128,23 @@ class OccupancyGrid:
         return best, best_s - base
 
     # --- queries -----------------------------------------------------------------------------
+    def outside_mask(self, min_hits=3):
+        return self.outside_hits >= min_hits
+
     def free_mask(self):
-        return self.logodds < -0.6
+        return (self.logodds < -0.6) & ~self.contacts
 
     def occupied_mask(self):
-        return self.logodds > 0.6
+        return (self.logodds > 0.6) | self.contacts
+
+    def mark_contact(self, x, y, h, dist_cm=2.3, half_deg=30.0):
+        """Records a wall touched (not seen) ahead of pose (x, y, h): an arc dist_cm ahead."""
+        for d in (dist_cm, dist_cm + 0.5):
+            for b in np.arange(-half_deg, half_deg + 0.1, 5.0):
+                a = math.radians(h + b)
+                c, r = (int(round(v)) for v in self.cell(x + d * math.sin(a), y + d * math.cos(a)))
+                if 0 <= c < self.n and 0 <= r < self.n:
+                    self.contacts[r, c] = True
 
     def frontiers(self, min_size=6):
         """Free cells next to unknown ones, grouped; returns a list of (x, y, size) in world cm."""
@@ -129,6 +162,7 @@ class OccupancyGrid:
     def render(self, route=None, pose=None, frontiers=None, crop=True, scale=4, detections=None):
         img = np.full((self.n, self.n, 3), 140, np.uint8)            # unknown: grey
         img[self.free_mask()] = (245, 245, 245)                       # free: white
+        img[self.outside_mask()] = (240, 215, 170)                    # outside the maze: light blue
         img[self.occupied_mask()] = (40, 40, 40)                      # wall: black
         img = cv2.resize(img, (self.n * scale, self.n * scale), interpolation=cv2.INTER_NEAREST)
         to_px = lambda x, y: tuple(int(v * scale) for v in self.cell(x, y))  # noqa: E731

@@ -91,17 +91,27 @@ class Driver:
         dt, self.t_last = t - self.t_last, t
         hint = self.motor.predict(*self.cmd, dt)
         scan = self.mapper.process(frame, motion_hint=hint)
-        motion = self.mapper.odom.last
-        self.motor.learn(*self.cmd, dt, motion)
-        self.lost = 0 if motion else self.lost + 1
+        measured = self.mapper.last_source in ("floor", "rotation")
+        motion = self.mapper.last_motion if measured else None
+        self.motor.learn(*self.cmd, dt, motion)       # learn only from measured motion, never from itself
+        self.lost = 0 if measured else self.lost + 1
         self.last_scan = scan
         self.history = (self.history + [(getattr(self.mapper, "last_bottom", 1.0), self.front_range(scan))])[-10:]
         return frame, scan, motion
 
     @staticmethod
-    def front_range(scan, half_width_deg=12):
-        ahead = [r for b, r, hit in scan if hit and abs(b) <= half_width_deg]
-        return min(ahead) if ahead else 99.0
+    def front_range(scan, half_width_deg=6, blocked_share=0.6, near_cm=99.0):
+        """Distance to what is straight ahead (the central +-6 deg only). A ray with range 0 saw a
+        wall closer than the camera can see. Returns the typical range of the central rays when
+        most of them are blocked, else 99 (open). In 7 cm corridors a slightly-off heading puts a
+        side wall into the edge of the view; that must not count as a wall ahead."""
+        centre = [(r, hit) for b, r, hit in scan if abs(b) <= half_width_deg]
+        if not centre:
+            return 99.0
+        blocked = sorted(r for r, hit in centre if hit)
+        if len(blocked) < blocked_share * len(centre):
+            return 99.0
+        return blocked[len(blocked) // 2]
 
     def stop(self, settle=0.3):
         end = time.time() + settle
@@ -143,7 +153,9 @@ class Driver:
             if self.abort:
                 reason = "aborted"
                 break
-            if self.lost > 15:
+            if self.lost > 15 and sign > 0:
+                # forward needs eyes; backing out (usually from a wall the camera is too close to see
+                # past) runs on the motor model's distance estimate instead of giving up
                 reason = "odometry lost"
                 break
             err = angle_diff(h0, h)                    # positive: need to turn right
@@ -161,10 +173,11 @@ class Driver:
         self.log(f"straight: {driven:.1f} of {abs(dist_cm):.1f} cm ({reason}), heading drift {angle_diff(h, h0):+.1f} deg")
         return driven, reason
 
-    def turn(self, angle_deg, speed=55, timeout=8.0, tol=3.0):
+    def turn(self, angle_deg, speed=45, timeout=8.0, tol=3.0):
         """Spins in place by angle_deg (clockwise positive). Odometry measures it while the floor is
         visible; the learned motor model fills the gaps when the camera faces a wall."""
         self.step()
+        self.mapper.spinning = True
         h0 = self.pose[2]
         target = (h0 + angle_deg) % 360
         t_end = time.time() + timeout
@@ -183,6 +196,7 @@ class Driver:
             self.send(s, -s)
             time.sleep(max(0.0, PERIOD - 0.03))
         self.stop()
+        self.mapper.spinning = False
         turned = angle_diff(self.pose[2], h0)
         self.log(f"turn: {turned:+.1f} of {angle_deg:+.1f} deg ({reason}); motor model "
                  f"{self.motor.cm_s:.1f} cm/s, {self.motor.deg_s:.0f} deg/s")

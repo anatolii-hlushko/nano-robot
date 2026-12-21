@@ -119,6 +119,7 @@ class RotationEstimator:
         # correction learned by Driver.calibrate_turn (spin until the start view returns = 360 deg).
         # Live on 20 Dec the raw reading was ~30-40% too large.
         self.scale = 1.0
+        self.pitch = 0.0              # last frame's pitch change (deg, + = nose up)
 
     def reset(self):
         self.prev = None
@@ -128,7 +129,7 @@ class RotationEstimator:
         gray = cv2.cvtColor(cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4)).apply(gray)
         prev, self.prev = self.prev, gray
-        self.last, self.quality = None, 0
+        self.last, self.quality, self.pitch = None, 0, 0.0
         if prev is None:
             return None
         pts = cv2.goodFeaturesToTrack(prev, maxCorners=300, qualityLevel=0.005, minDistance=6)
@@ -140,6 +141,11 @@ class RotationEstimator:
             return None
         u0 = pts.reshape(-1, 2)[ok][:, 0]
         u1 = nxt.reshape(-1, 2)[ok][:, 0]
+        v0 = pts.reshape(-1, 2)[ok][:, 1]
+        v1 = nxt.reshape(-1, 2)[ok][:, 1]
+        # nose-up tilt (deg): the scene slides down when the camera pitches up (riding up a wall)
+        self.pitch = float(np.degrees(np.median(np.arctan((v1 - self.cam.horizon) / self.cam.f)
+                                                - np.arctan((v0 - self.cam.horizon) / self.cam.f))))
         cx, f = self.cam.cx, self.cam.f
         d = np.degrees(np.arctan((u1 - cx) / f) - np.arctan((u0 - cx) / f))
         med = float(np.median(d))

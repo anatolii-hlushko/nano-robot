@@ -62,6 +62,12 @@ class BirdsEye:
         return cv2.warpPerspective(img, self.H, (self.w, self.h), flags=interp)
 
 
+def near_limit_cm(tilt_deg=0.0, cam_h=3.0, f=785.0, half_rows=300.0):
+    """Closest floor the camera sees (cm) when tilted tilt_deg downward: the bottom image row looks
+    atan(half_rows / f) + tilt below level. Level: ~7.8 cm; 10 deg: ~5.0 cm; 15 deg: ~4.1 cm."""
+    return cam_h / math.tan(math.atan(half_rows / f) + math.radians(tilt_deg))
+
+
 def compose(pose, dX, dZ, dh):
     """Applies a motion (dX right, dZ forward, dh clockwise deg, in the robot frame) to a world pose."""
     x, y, h = pose

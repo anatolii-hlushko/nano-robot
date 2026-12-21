@@ -28,6 +28,10 @@ class OccupancyGrid:
         # Walls found by touch: the tank stopped against something it couldn't see (a wall end in the
         # camera's blind zone while rounding a corner). Scans never clear these.
         self.contacts = np.zeros((self.n, self.n), bool)
+        # 'A wall is somewhere along here': rays that saw a wall closer than the camera can see. Not
+        # drawn as walls (that made a fake ring in corridors); the heading-aware planner just won't
+        # drive into these cells while they are unknown.
+        self.suspect = np.zeros((self.n, self.n), np.uint8)
 
     # --- coordinates -------------------------------------------------------------------------
     def cell(self, x, y):
@@ -54,8 +58,14 @@ class OccupancyGrid:
             dx, dy = math.sin(a), math.cos(a)
             if hit and rng <= 0:
                 # Wall closer than the camera can see (< ~7.5 cm): we don't know where, so the map
-                # learns nothing from this ray. (The driver still uses it to stop.) Marking a wall
-                # at 7.5 cm here drew a fake ring of walls around the tank in narrow corridors.
+                # draws no wall (marking one at 7.5 cm drew a fake ring of walls in corridors). It
+                # only notes 'a wall is somewhere along here' for the heading-aware planner.
+                # Only straight ahead (the edge rays graze side walls and would box the tank in), and
+                # only beyond the tank's front edge (~1 cm ahead of the camera).
+                if abs(bearing) <= 10:
+                    s0 = self.cell(x + dx * 1.3, y + dy * 1.3)
+                    s1 = self.cell(x + dx * min_visible, y + dy * min_visible)
+                    cv2.line(self.suspect, (int(s0[0]), int(s0[1])), (int(s1[0]), int(s1[1])), 1, 1)
                 continue
             looks_out = not hit or rng > open_beyond
             far = min(free_limit, extent) if looks_out else rng
@@ -128,6 +138,18 @@ class OccupancyGrid:
         return best, best_s - base
 
     # --- queries -----------------------------------------------------------------------------
+    def mark_outside_view(self, pose, from_cm=10.0, to_cm=60.0, half_deg=10.0, hits=3):
+        """The camera sees the open room straight ahead (room_view): that direction, beyond the
+        nearest few cm, is outside the maze. Enough hits at once to count (outside_mask)."""
+        x, y, h = pose
+        mark = np.zeros_like(self.outside_hits)
+        for b in np.arange(-half_deg, half_deg + 0.1, 2.5):
+            a = math.radians(h + b)
+            p0 = self.cell(x + from_cm * math.sin(a), y + from_cm * math.cos(a))
+            p1 = self.cell(x + to_cm * math.sin(a), y + to_cm * math.cos(a))
+            cv2.line(mark, (int(p0[0]), int(p0[1])), (int(p1[0]), int(p1[1])), 1, 2)
+        self.outside_hits[mark > 0] = np.minimum(255, self.outside_hits[mark > 0].astype(np.int16) + hits).astype(np.uint8)
+
     def outside_mask(self, min_hits=3):
         return self.outside_hits >= min_hits
 

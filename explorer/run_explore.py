@@ -32,12 +32,14 @@ def main():
     p.add_argument("--max-height", type=float, default=15.0, help="ignore sightings taller than this, cm (default 15, toy-sized)")
     p.add_argument("--maze-size", type=float, default=35.0,
                    help="maze size, cm: walls farther than this count as the room outside (default 35, the block maze)")
+    p.add_argument("--turn-scale", type=float, default=None,
+                   help="known turn-sensor correction (e.g. 0.64 measured 21 Dec); skips the calibration spin")
     a = p.parse_args()
     if not a.target and not a.map_only:
         p.error("give a target, or --map-only")
     m = Mission(None if a.map_only else a.target, a.ref, [c for c in a.colors.split(",") if c] or None,
                 a.budget, a.min, a.verify, log=print, y_min=None if a.fence_behind is None else -a.fence_behind,
-                max_dist_cm=a.max_dist, max_height_cm=a.max_height, maze_size_cm=a.maze_size).start()
+                max_dist_cm=a.max_dist, max_height_cm=a.max_height, maze_size_cm=a.maze_size, turn_scale=a.turn_scale).start()
     try:
         while m.state in ("idle", "running", "approaching target"):
             time.sleep(1)

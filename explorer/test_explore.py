@@ -33,6 +33,9 @@ def true_free_area(res=0.5):
     return n * res * res
 
 
+BLOCKED = []      # turns stopped by a wall, per run (live this is when the tank climbs)
+
+
 def run(target, name, seed=1, maze=None, start=(0.0, 0.0, 0.0), maze_size=35.0, max_hit=40.0):
     mapper = Mapper(out_dir=os.path.join(OUT, name), maze_size_cm=maze_size)
     robot = SimRobot(mapper, start=start, target=target, seed=seed, maze=maze or MAZE, max_hit=max_hit)
@@ -65,6 +68,7 @@ def run(target, name, seed=1, maze=None, start=(0.0, 0.0, 0.0), maze_size=35.0, 
     mapper.save()
     free = mapper.grid.free_mask().sum() * mapper.grid.res ** 2
     err = math.hypot(mapper.pose[0] - robot.true[0], mapper.pose[1] - robot.true[1])
+    BLOCKED.append(getattr(robot, "blocked_turns", 0))
     return status, robot.detection, free, robot.sim_time, ex.legs, err, robot.went_out, robot.revisit_share
 
 
@@ -79,6 +83,7 @@ if __name__ == "__main__":
     deep_starts = [(14.5, 12.0, 180.0), (14.5, 26.0, 270.0), (0.0, 20.0, 90.0), (14.5, 0.0, 0.0)]  # B, top of B, A facing a wall, low B
     for label, maze, start0 in mazes:
         hits, times, left, rev = 0, [], 0, []
+        BLOCKED.clear()
         for seed in range(1, n + 1):
             start = start0 or deep_starts[seed % len(deep_starts)]
             if maze == "gen":
@@ -96,4 +101,5 @@ if __name__ == "__main__":
         print(f"{label:14s}: found Luigi in {hits}/{n} runs"
               + (f", mean driving time {sum(times) / len(times):.0f} s" if times else "")
               + (f"; drove out of the maze in {left}/{n}" if maze is MAZE_OPEN else "")
-              + f"; revisits {100 * sum(rev) / len(rev):.0f}% of route")
+              + f"; revisits {100 * sum(rev) / len(rev):.0f}% of route"
+              + f"; blocked turns {sum(BLOCKED) / max(1, len(BLOCKED)):.1f}/run")

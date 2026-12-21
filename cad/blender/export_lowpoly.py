@@ -1,6 +1,7 @@
 """Exports a low-poly, coloured version of nanotank.blend for the browser simulation viewer.
 
   blender --background nanotank.blend --python export_lowpoly.py -- OUT.json [MAX_TRIANGLES]
+  blender --background --factory-startup --python export_lowpoly.py -- OUT.json [MAX_TRIANGLES] --glb nanotank.glb
 
 Output: {"tris": [[x1,y1,z1, x2,y2,z2, x3,y3,z3, r,g,b], ...], "lens": [x,y,z]} in cm,
 X forward, Y left, Z up, origin under the tank's centre. Each part is decimated to its share of
@@ -13,6 +14,12 @@ import bmesh
 import bpy
 
 args = sys.argv[sys.argv.index("--") + 1:]
+if "--glb" in args:                               # start from a .glb (e.g. the model edited by hand)
+    glb = args[args.index("--glb") + 1]
+    args = args[:args.index("--glb")]
+    for o in list(bpy.data.objects):
+        bpy.data.objects.remove(o)
+    bpy.ops.import_scene.gltf(filepath=glb)
 OUT = args[0]
 BUDGET = int(args[1]) if len(args) > 1 else 2200
 SKIP = ("counter", "US quarter", "cam", "sun", "softbox")
@@ -30,6 +37,10 @@ for obj in bpy.context.scene.objects:
     bmesh.ops.triangulate(bm, faces=bm.faces[:])
     mat = obj.material_slots[0].material if obj.material_slots else None
     rgb = list(mat.diffuse_color[:3]) if mat else [0.5, 0.5, 0.5]
+    if mat and mat.use_nodes:                     # glTF imports keep the colour in the shader's Base Color
+        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is not None:
+            rgb = list(bsdf.inputs["Base Color"].default_value[:3])
     area = sum(f.calc_area() for f in bm.faces)
     parts.append((obj.name, bm, rgb, area))
     ev.to_mesh_clear()

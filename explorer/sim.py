@@ -18,6 +18,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from geometry import compose  # noqa: E402
 from mapper import Mapper  # noqa: E402
+import tank_shape  # noqa: E402
 
 MAZE = [  # wall segments (x0, y0, x1, y1), cm
     (-3.5, -2, -3.5, 29), (-3.5, 29, 18, 29), (18, 29, 18, -6), (18, -6, 3.5, -6),
@@ -28,7 +29,7 @@ MAZE_OPEN = [s for s in MAZE if s != (-3.5, -2, 3.5, -2)] + [(-3.5, -2, -12, -2)
 FOV, RAYS, MAX_HIT, MIN_VISIBLE = 27.0, 100, 40.0, 7.85
 
 
-def cast(pose, segs=MAZE, max_hit=MAX_HIT):
+def cast(pose, segs=MAZE, max_hit=MAX_HIT, min_visible=MIN_VISIBLE):
     x, y, h = pose
     scan = []
     for i in range(RAYS):
@@ -47,7 +48,7 @@ def cast(pose, segs=MAZE, max_hit=MAX_HIT):
                 best = t
         if best is None or best > max_hit:
             scan.append((b, 60.0, False))
-        elif best * math.cos(math.radians(b)) < MIN_VISIBLE:
+        elif best * math.cos(math.radians(b)) < min_visible:
             scan.append((b, 0.0, True))
         else:
             scan.append((b, best + random.gauss(0, 0.25), True))
@@ -100,14 +101,28 @@ class SimRobot:
     view with a clear line of sight. A simulated clock counts driving time.
     """
 
-    def __init__(self, mapper, start=(0.0, 0.0, 0.0), target=None, maze=MAZE, seed=1, speed_cm_s=4.0, turn_deg_s=90.0, max_hit=MAX_HIT):
+    def __init__(self, mapper, start=(0.0, 0.0, 0.0), target=None, maze=MAZE, seed=1, speed_cm_s=4.0, turn_deg_s=90.0, max_hit=MAX_HIT, footprint=True,
+                 min_visible=MIN_VISIBLE):
         random.seed(seed)
         self.mapper, self.true, self.maze, self.target = mapper, start, maze, target
         self.speed, self.turn_rate = speed_cm_s, turn_deg_s
         self.max_hit = max_hit                  # how far the camera finds a wall's foot, cm
+        self.min_visible = min_visible          # closest floor the camera sees (geometry.near_limit_cm(tilt))
+        self.footprint = footprint              # collide with the real 5.5 x 3.4 cm footprint (else a 1.8 cm dot)
+        self.blocked_turns = 0
+        if footprint and self._collides(self.true):
+            # placed overlapping a wall (start poses were chosen for a point-sized tank): put it at
+            # the nearest spot where the whole tank fits, as a person placing it would
+            x, y, h = self.true
+            free = [(math.hypot(dx, dy), (x + dx, y + dy, h)) for dx in np.arange(-4, 4.1, 0.5)
+                    for dy in np.arange(-4, 4.1, 0.5) if not self._collides((x + dx, y + dy, h))
+                    and not any(_segments_cross((x, y), (x + dx, y + dy), s[:2], s[2:]) for s in self.maze)]
+            if free:
+                self.true = min(free)[1]
+                self.start_shift = min(free)[0]
         self.sim_time = 0.0
         self.detection = None
-        self.mapper.process_scan(cast(self.true, self.maze, self.max_hit), None)
+        self.mapper.process_scan(cast(self.true, self.maze, self.max_hit, self.min_visible), None)
 
     @property
     def pose(self):
@@ -115,7 +130,7 @@ class SimRobot:
 
     def _frame(self, truth_motion, meas):
         self.true = compose(self.true, *truth_motion)
-        self.mapper.process_scan(cast(self.true, self.maze, self.max_hit), meas)
+        self.mapper.process_scan(cast(self.true, self.maze, self.max_hit, self.min_visible), meas)
         self._look_for_target()
 
     def _look_for_target(self):
@@ -135,6 +150,14 @@ class SimRobot:
                 return True
         return False
 
+    def _collides(self, pose):
+        """Does the tank's real footprint (tank_shape, from the 3D model) touch a wall?"""
+        px, py = tank_shape.pivot(pose)
+        # light contact is allowed: tracks slide along a wall they brush (tank_shape.SIDE/END_SLACK)
+        return any(_seg_dist(px, py, s) < tank_shape.SWING_R + 0.3 and
+                   tank_shape.hits_segment(pose, s, -tank_shape.END_SLACK, -tank_shape.SIDE_SLACK)
+                   for s in self.maze)
+
     def _clearance(self, x, y):
         return min(_seg_dist(x, y, s) for s in self.maze)
 
@@ -142,10 +165,28 @@ class SimRobot:
         steps = max(1, int(abs(angle_deg) / 3.0))
         a = angle_deg / steps
         scale = random.uniform(0.90, 1.10)          # each turn measured up to 10% off (whole-image rotation estimate; floor-only was far worse live)
-        for _ in range(steps):
-            self._frame((0.0, 0.0, a), (random.gauss(0, 0.02), random.gauss(0, 0.02), a * scale + random.gauss(0, 0.3)))
-            self.sim_time += abs(a) / self.turn_rate
+        done = 0.0
+        self.mapper.spinning = True                  # as the live driver does: the mapper swings the camera round the pivot
+        try:
+            for _ in range(steps):
+                x, y, h = self.true
+                nxt = tank_shape.spin_motion(a)
+                r = math.radians(h)
+                cand = (x + nxt[0] * math.cos(r) + nxt[1] * math.sin(r), y - nxt[0] * math.sin(r) + nxt[1] * math.cos(r), h + a)
+                if self.footprint and self._collides(cand):
+                    self.blocked_turns += 1               # a corner of the tank hits a wall: live it climbs
+                    for _ in range(10):                   # the camera keeps streaming while it pushes (~0.3 s)
+                        self._frame((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+                    self.sim_time += 0.3
+                    return done, "blocked"
+                done += a
+                m = a * scale + random.gauss(0, 0.3)
+                self._frame(nxt, (random.gauss(0, 0.02), random.gauss(0, 0.02), m))
+                self.sim_time += abs(a) / self.turn_rate
+        finally:
+            self.mapper.spinning = False
         return angle_deg, "angle reached"
+
 
     def straight(self, dist_cm, min_gap=4.0, **_):
         steps = max(1, int(abs(dist_cm) / 0.5))
@@ -160,7 +201,7 @@ class SimRobot:
                     return driven, "maze edge"
             x, y, h = self.true
             nx, ny = x + d * math.sin(math.radians(h)), y + d * math.cos(math.radians(h))
-            if self._clearance(nx, ny) < 1.8:   # tank half-width (~3.6 cm wide; real width not measured)
+            if (self._collides((nx, ny, h)) if self.footprint else self._clearance(nx, ny) < 1.8):
                 return driven, "wall ahead"
             self._frame((0.0, d, 0.0), (random.gauss(0, 0.03), d * 0.97 + random.gauss(0, 0.03), 0.05 + random.gauss(0, 0.1)))
             self.sim_time += abs(d) / self.speed
@@ -250,7 +291,10 @@ def make_maze(cols=6, rows=5, cell=8.0, seed=0, loops=0.12):
             break
     else:
         target = (cx, cy)
-    return segs, (0.0, 0.0, 0.0), target, (x0, y0, x0 + cols * cell, y0 + rows * cell)
+    # start facing the start cell's open side, as a person placing the tank would (facing a wall in a
+    # dead-end cell barely wider than the tank, it can't turn round)
+    start_h = 0.0 if not h[0][0] else (90.0 if not v[0][0] else 0.0)
+    return segs, (0.0, 0.0, start_h), target, (x0, y0, x0 + cols * cell, y0 + rows * cell)
 
 
 def _segments_cross(p1, p2, q1, q2):

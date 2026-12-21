@@ -13,6 +13,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mcp"))
 from nanotank_mcp import DriveSocket  # noqa: E402  (the MCP server's WebSocket client)
+from room_view import room_in_view  # noqa: E402
 
 PERIOD = 0.1   # control period, s (the firmware stops after 0.5 s of silence)
 
@@ -69,6 +70,8 @@ class MotorModel:
 class Driver:
     def __init__(self, camera, mapper, log=print):
         self.camera, self.mapper, self.log = camera, mapper, log
+        self.room_ahead = False       # the camera sees the open room ahead (room_view)
+        self.last_frame = None
         self.ws = DriveSocket()
         self.motor = MotorModel()
         self.frame_idx = 0
@@ -106,7 +109,17 @@ class Driver:
 
     def step(self):
         """Grabs the next frame and updates the map. Returns (frame, scan, odometry motion or None)."""
-        self.frame_idx, t, frame = self.camera.latest(self.frame_idx)
+        for attempt in range(3):
+            try:
+                self.frame_idx, t, frame = self.camera.latest(self.frame_idx)
+                break
+            except TimeoutError:
+                # the stream stalled (WiFi or a sagging battery): stop the motors and wait for it
+                # rather than end the mission (21 Dec live: one stall ended a 3-minute run)
+                self.send(0, 0)
+                self.log("camera stream stalled; waiting")
+                if attempt == 2:
+                    raise
         dt, self.t_last = t - self.t_last, t
         hint = self.motor.predict(*self.cmd, dt)
         scan = self.mapper.process(frame, motion_hint=hint)
@@ -115,6 +128,16 @@ class Driver:
         self.motor.learn(*self.cmd, dt, motion)       # learn only from measured motion, never from itself
         self.lost = 0 if measured else self.lost + 1
         self.last_scan = scan
+        self.last_frame = frame
+        # looking out of the maze at the open room? mark that direction outside the maze
+        maze_size = getattr(self.mapper, "maze_size_cm", None)
+        # Not while turning: motion blur smears floor and walls together and the floor seemed to run
+        # on (21 Dec live: the opening spin marked nearly every direction outside). One sighting
+        # adds 1 hit; a direction counts as outside after 3 (grid.outside_mask).
+        spinning = getattr(self.mapper, "spinning", False)
+        self.room_ahead = bool(maze_size) and not spinning and room_in_view(frame, maze_size, self.mapper.cam)
+        if self.room_ahead:
+            self.mapper.grid.mark_outside_view(self.pose, hits=1)
         self.history = (self.history + [(getattr(self.mapper, "last_bottom", 1.0), self.front_range(scan))])[-10:]
         return frame, scan, motion
 
@@ -159,7 +182,7 @@ class Driver:
         while time.time() < t_end:
             frame, scan, motion = self.step()
             if sign > 0 and maze_size:
-                out_frames = out_frames + 1 if looking_out(scan, maze_size) else 0
+                out_frames = out_frames + 1 if (self.room_ahead or looking_out(scan, maze_size)) else 0
                 if out_frames >= 2:                  # two frames in a row: not a one-frame glitch
                     reason = "maze edge"
                     break
@@ -213,12 +236,18 @@ class Driver:
         x0, y0, h0 = self.pose
         total, cands = 0.0, []
         while total < max_total and not self.abort:
-            turned, _ = self.turn(step_deg)
-            total += turned
-            if total < min_total:
-                continue
-            frame, _, _ = self.step()
+            try:
+                turned, _ = self.turn(step_deg)
+                total += turned
+                if total < min_total:
+                    continue
+                frame, _, _ = self.step()
+            except TimeoutError:                     # camera stream stalled: give up calibrating, don't crash
+                self.stop()
+                self.log(f"turn calibration: camera stalled after {total:.0f} deg; scale stays {rot.scale:.2f}")
+                return None
             off, score = view_offset(ref, frame, self.mapper.cam)
+            self.log(f"  calibration: sensor total {total:.0f} deg, start-view match {score:.2f} at {off:+.1f} deg")
             cands.append((score, total, off))
             # past the best match: the score has dropped clearly below the best one seen
             if len(cands) >= 3 and max(c[0] for c in cands) >= min_score and score < max(c[0] for c in cands) - 0.15:
@@ -247,8 +276,16 @@ class Driver:
         target = (h0 + angle_deg) % 360
         t_end = time.time() + timeout
         reason = "timeout"
+        tilt = 0.0
         while time.time() < t_end:
             self.step()
+            tilt += getattr(self.mapper.rot, "pitch", 0.0)
+            if tilt > 5.0:
+                # nose riding up a wall: stop, rock back the other way a moment, report it
+                reason = "climbing"
+                self.send(-45 if angle_deg > 0 else 45, 45 if angle_deg > 0 else -45)
+                time.sleep(0.25)
+                break
             err = angle_diff(target, self.pose[2])
             if abs(err) <= tol:
                 reason = "angle reached"

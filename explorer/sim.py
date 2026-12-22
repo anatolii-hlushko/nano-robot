@@ -102,12 +102,18 @@ class SimRobot:
     """
 
     def __init__(self, mapper, start=(0.0, 0.0, 0.0), target=None, maze=MAZE, seed=1, speed_cm_s=4.0, turn_deg_s=90.0, max_hit=MAX_HIT, footprint=True,
-                 min_visible=MIN_VISIBLE):
+                 min_visible=MIN_VISIBLE, live_like=True):
         random.seed(seed)
         self.mapper, self.true, self.maze, self.target = mapper, start, maze, target
         self.speed, self.turn_rate = speed_cm_s, turn_deg_s
         self.max_hit = max_hit                  # how far the camera finds a wall's foot, cm
         self.min_visible = min_visible          # closest floor the camera sees (geometry.near_limit_cm(tilt))
+        # behave like the recorded live tank (21 Dec): scan-based wall-ahead stops, false close-wall
+        # readings (per 0.5 cm step), and blind, noisy odometry when facing a wall up close
+        self.live_like = live_like
+        self.false_wall_p = 0.0           # (false close-wall readings come from false_near_p now)
+        self.false_near_p = 0.15         # share of frames whose scan falsely reads a wall right ahead
+        self.climb_p = 0.5               # chance a turn with a wall within ~1 cm of its swing climbs it
         self.footprint = footprint              # collide with the real 5.5 x 3.4 cm footprint (else a 1.8 cm dot)
         self.blocked_turns = 0
         if footprint and self._collides(self.true):
@@ -130,7 +136,13 @@ class SimRobot:
 
     def _frame(self, truth_motion, meas):
         self.true = compose(self.true, *truth_motion)
-        self.mapper.process_scan(cast(self.true, self.maze, self.max_hit, self.min_visible), meas)
+        scan = cast(self.true, self.maze, self.max_hit, self.min_visible)
+        if self.live_like and random.random() < self.false_near_p:
+            # the live floor model often misread the floor just ahead (shadows, colour drift): the
+            # middle of the view reads 'wall closer than the camera sees' (live: 82% of frames had a
+            # wall under 2 cm ahead vs 30% simulated before this)
+            scan = [(b, 0.0, True) if abs(b) <= 10 else (b, r, hit) for b, r, hit in scan]
+        self.mapper.process_scan(scan, meas)
         self._look_for_target()
 
     def _look_for_target(self):
@@ -158,14 +170,31 @@ class SimRobot:
                    tank_shape.hits_segment(pose, s, -tank_shape.END_SLACK, -tank_shape.SIDE_SLACK)
                    for s in self.maze)
 
+    def _wall_side(self, pose, near=0.4):
+        """+1 if a wall touches the tank's right side (within near cm), -1 if the left, else 0."""
+        px, py = tank_shape.pivot(pose)
+        a = math.radians(pose[2])
+        rx, ry = math.cos(a), -math.sin(a)
+        for side in (1, -1):
+            for f in (-tank_shape.HALF_L * 0.8, 0.0, tank_shape.HALF_L * 0.8):
+                sx = px + rx * side * (tank_shape.HALF_W + near) + math.sin(a) * f
+                sy = py + ry * side * (tank_shape.HALF_W + near) + math.cos(a) * f
+                if min(_seg_dist(sx, sy, s) for s in self.maze) < near:
+                    return side
+        return 0
+
     def _clearance(self, x, y):
         return min(_seg_dist(x, y, s) for s in self.maze)
 
     def turn(self, angle_deg, **_):
-        steps = max(1, int(abs(angle_deg) / 3.0))
-        a = angle_deg / steps
-        scale = random.uniform(0.90, 1.10)          # each turn measured up to 10% off (whole-image rotation estimate; floor-only was far worse live)
+        # Measured live 21 Dec (measure_run.py): 45 deg turns ended ~5 deg past the target (coasting),
+        # range -0.5..+7; the turn sensor follows the real turn (scale noise ~3%).
+        overshoot = math.copysign(random.uniform(1.0, 10.0), angle_deg) if abs(angle_deg) >= 20 else 0.0   # live median +5.5
+        steps = max(1, int(abs(angle_deg + overshoot) / 3.0))
+        a = (angle_deg + overshoot) / steps
+        scale = random.uniform(0.97, 1.03)
         done = 0.0
+        measured = 0.0
         self.mapper.spinning = True                  # as the live driver does: the mapper swings the camera round the pivot
         try:
             for _ in range(steps):
@@ -173,6 +202,13 @@ class SimRobot:
                 nxt = tank_shape.spin_motion(a)
                 r = math.radians(h)
                 cand = (x + nxt[0] * math.cos(r) + nxt[1] * math.sin(r), y - nxt[0] * math.sin(r) + nxt[1] * math.cos(r), h + a)
+                if self.live_like and done == 0.0 and abs(angle_deg) >= 20 and random.random() < self.climb_p:
+                    px_, py_ = tank_shape.pivot(self.true)
+                    if min(_seg_dist(px_, py_, s) for s in self.maze) < tank_shape.SWING_R + 1.0:
+                        self.blocked_turns += 1
+                        for _ in range(5):
+                            self._frame((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+                        return done, "climbing"        # live: the tilt check stops a turn whose nose rides up
                 if self.footprint and self._collides(cand):
                     self.blocked_turns += 1               # a corner of the tank hits a wall: live it climbs
                     for _ in range(10):                   # the camera keeps streaming while it pushes (~0.3 s)
@@ -181,14 +217,21 @@ class SimRobot:
                     return done, "blocked"
                 done += a
                 m = a * scale + random.gauss(0, 0.3)
+                measured += m
                 self._frame(nxt, (random.gauss(0, 0.02), random.gauss(0, 0.02), m))
                 self.sim_time += abs(a) / self.turn_rate
         finally:
             self.mapper.spinning = False
-        return angle_deg, "angle reached"
+        return measured, "angle reached"      # like the live driver: what the turn sensor measured
 
 
-    def straight(self, dist_cm, min_gap=4.0, **_):
+    def wait(self, seconds=1.0):
+        """Stand still and keep looking (the live camera keeps streaming): still frames."""
+        for _ in range(max(1, int(seconds * 10))):
+            self._frame((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        self.sim_time += seconds
+
+    def straight(self, dist_cm, min_gap=4.0, trust_map=False, **_):
         steps = max(1, int(abs(dist_cm) / 0.5))
         d = dist_cm / steps
         driven = 0.0
@@ -203,7 +246,23 @@ class SimRobot:
             nx, ny = x + d * math.sin(math.radians(h)), y + d * math.cos(math.radians(h))
             if (self._collides((nx, ny, h)) if self.footprint else self._clearance(nx, ny) < 1.8):
                 return driven, "wall ahead"
-            self._frame((0.0, d, 0.0), (random.gauss(0, 0.03), d * 0.97 + random.gauss(0, 0.03), 0.05 + random.gauss(0, 0.1)))
+            front = 99.0
+            if d > 0 and self.live_like:
+                # like the live driver: stop when the floor scan shows a wall closer than min_gap ahead.
+                # A range of 0 (wall closer than the camera sees) counts; so do false close-wall
+                # readings (shadows, floor-colour drift), which ended live drives early (21 Dec replay).
+                from drive import Driver
+                front = Driver.front_range(self.mapper.last_scan or [], ignore_blind=trust_map)
+                if front < min_gap or random.random() < self.false_wall_p:
+                    return driven, "wall ahead"
+            yaw = 0.05 + random.gauss(0, 0.1)
+            meas_d, meas_yaw = d * 0.97 + random.gauss(0, 0.03), yaw + random.gauss(0, 0.3)
+            if self.live_like and front < 10.0:
+                # facing a wall up close the camera sees little floor and the pose comes from the
+                # motor model (live: ~1/3 of frames): distance and heading far less certain
+                meas_d = d * random.uniform(0.7, 1.3)
+                meas_yaw = yaw + random.gauss(0, 1.0)
+            self._frame((0.0, d, yaw), (random.gauss(0, 0.03), meas_d, meas_yaw))
             self.sim_time += abs(d) / self.speed
             driven += abs(d)
             if self.detection:

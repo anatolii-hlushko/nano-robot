@@ -21,11 +21,13 @@ from mapper import Mapper
 class Mission:
     def __init__(self, target, references=(), colors=None, time_budget_s=780.0, min_conf=0.35, verify=False,
                  host="192.168.4.1", log=None, y_min=None, max_dist_cm=60.0, max_height_cm=15.0,
-                 maze_size_cm=35.0, turn_scale=None):
+                 maze_size_cm=60.0, turn_scale=None, record_every=2):
         self.y_min = y_min
         self.max_dist_cm, self.max_height_cm = max_dist_cm, max_height_cm
         self.maze_size_cm = maze_size_cm
         self.turn_scale = turn_scale      # known turn-sensor correction: skips the calibration spin
+        self.record_every = record_every  # save every Nth camera frame for replay (0 = don't record)
+        self.recorder = None
         self.target, self.references, self.colors = target, list(references), colors
         self.budget, self.min_conf, self.verify, self.host = time_budget_s, min_conf, verify, host
         self.lines = []
@@ -41,6 +43,8 @@ class Mission:
         self.lines = (self.lines + [line])[-200:]
         if self._log_fn:
             self._log_fn(line)
+        if self.recorder is not None:
+            self.recorder.event(msg)
 
     # --- control -----------------------------------------------------------------------------
     def start(self):
@@ -69,6 +73,11 @@ class Mission:
             self.camera.latest(wait=6)                     # make sure frames arrive
             self.mapper = Mapper(cam, maze_size_cm=self.maze_size_cm)
             self.driver = Driver(self.camera, self.mapper, log=self.log)
+            if self.record_every:
+                from recorder import Recorder
+                self.recorder = Recorder(self.mapper.out_dir, every=self.record_every)
+                self.driver.recorder = self.recorder
+                self.log(f"recording every {self.record_every}. frame to {self.recorder.dir}")
             if self.turn_scale:
                 self.mapper.rot.scale = self.turn_scale
                 self.driver.calibrated = True
@@ -96,9 +105,11 @@ class Mission:
             if self.mapper:
                 try:
                     self.result["map_dir"] = self.mapper.save()
-                except Exception:
-                    pass
+                except Exception as e2:
+                    self.log(f"could not save the map: {e2}")
         finally:
+            if self.recorder is not None:
+                self.recorder.close()
             if self.watcher:
                 self.watcher.stop()
             if self.driver:

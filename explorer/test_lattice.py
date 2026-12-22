@@ -96,6 +96,15 @@ def main():
     lp = LatticePlanner(g)
     acts = lp.plan((0.0, 14.0, 0.0), (0.0, -2.0))
     ok &= check("dead end: backs out", acts is not None and all(k == "move" and v < 0 for k, v in acts), acts)
+    # 5. reversing only back along its own forward track (21 Dec: a reverse onto never-seen floor
+    #    behind the tank bumped a wall)
+    g = draw_map([(-3.5, -6, -3.5, 20), (3.5, -6, 3.5, 20), (-3.5, 20, 3.5, 20)], [(-3.4, -6, 3.4, 19.9)])
+    lp = LatticePlanner(g)
+    acts = lp.plan((0.0, 14.0, 0.0), (0.0, -2.0), back_track=[])
+    ok &= check("no forward track: never reverses", acts is None or all(not (k == "move" and v < 0) for k, v in acts), acts)
+    track = [(0.0, y, 0.0) for y in [i * 0.5 for i in range(-8, 26)]]
+    acts = lp.plan((0.0, 14.0, 0.0), (0.0, -2.0), back_track=track)
+    ok &= check("with its forward track: backs out along it", acts is not None and all(k == "move" and v < 0 for k, v in acts), acts)
     print("ALL PASS" if ok else "SOME FAILED")
 
 

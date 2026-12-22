@@ -44,7 +44,11 @@ def bottom_is_floor(frame, cam: CameraModel = None):
     patch = img[int(h * 0.88):, int(w * 0.36):int(w * 0.64)]
     lab = cv2.cvtColor(cv2.GaussianBlur(patch, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
     grain = float(cv2.Laplacian(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY), cv2.CV_32F).var())
-    return float(np.median(lab[..., 2])) - 128 >= 3.0 and grain >= 1.0   # stream frames are softer than stills
+    a = float(np.median(lab[..., 1])) - 128
+    b = float(np.median(lab[..., 2])) - 128
+    # wood: yellowish, not red (21 Dec daylight: floor a <= +2, b - a >= +4; pale pink blocks filling
+    # the view a +6..+14, b - a <= +2 - they read as 'floor to the horizon' before this)
+    return b >= 3.0 and a <= 4.0 and (b - a) >= 3.0 and grain >= 1.0   # stream frames are softer than stills
 
 
 def floor_end_cm(frame, cam: CameraModel = None):

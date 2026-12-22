@@ -38,7 +38,7 @@ TOOLS = [
          "verify": {"type": "boolean", "description": "confirm the final photo with the configured vision LLM"},
          "max_dist_cm": {"type": "number", "description": "ignore sightings farther than this (default 60)"},
          "max_height_cm": {"type": "number", "description": "ignore sightings taller than this (default 15, toy-sized); raise for bigger objects"},
-         "maze_size_cm": {"type": "number", "description": "maze size: walls farther than this count as the room outside (default 35, the block maze); raise for bigger mazes"},
+         "maze_size_cm": {"type": "number", "description": "maze size: walls farther than this count as the room outside (default 60, the wide maze)"},
          "fence_behind_cm": {"type": "number", "description": "never go more than this behind the start line (start facing into the maze)"}}}},
     {"name": "explore_status", "description": "Mission progress with the live map and the current camera view.",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -67,7 +67,7 @@ def call_tool(name, args):
                            float(args.get("time_budget_s", 780)), verify=bool(args.get("verify")),
                            y_min=-float(args["fence_behind_cm"]) if args.get("fence_behind_cm") is not None else None,
                            max_dist_cm=float(args.get("max_dist_cm", 60)), max_height_cm=float(args.get("max_height_cm", 15)),
-                           maze_size_cm=float(args.get("maze_size_cm", 35))).start()
+                           maze_size_cm=float(args.get("maze_size_cm", 60))).start()
         return {"content": [{"type": "text", "text": "Mission started. Poll explore_status."}]}
     if name == "explore_status":
         if not _mission:

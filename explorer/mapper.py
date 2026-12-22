@@ -23,14 +23,19 @@ PASSES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 
 
 class Mapper:
-    def __init__(self, cam: CameraModel = None, size_cm=150.0, res_cm=0.5, match=False, out_dir=None, manhattan=True,
-                 maze_size_cm=35.0, min_visible_cm=7.5):
+    def __init__(self, cam: CameraModel = None, size_cm=300.0, res_cm=0.5, match=False, out_dir=None, manhattan=True,
+                 maze_size_cm=35.0, min_visible_cm=7.5, extent_outside=None):
         self.cam = cam or CameraModel()
         self.grid = OccupancyGrid(size_cm, res_cm)
         # walls farther than this are the room, not the maze (sets where 'outside' starts). The real
         # block maze is ~30 cm across; raise it for bigger mazes or a room.
         self.maze_size_cm = maze_size_cm
         self.min_visible_cm = min_visible_cm   # closest floor the camera sees: smaller with a down-tilted camera
+        # The old 'outside' rule: a ray seeing floor to the horizon (or only far walls) marks the floor
+        # beyond as outside. Live (21 Dec) the better floor detector saw far down the wide corridors
+        # and this marked the maze itself outside; room_view (live) decides instead. None = on only
+        # without a camera (the simulator), off on the real tank.
+        self.extent_outside = (cam is None) if extent_outside is None else extent_outside
         self.odom = FloorOdometry(self.cam)
         self.rot = RotationEstimator(self.cam)
         self.last_motion = None       # the motion actually applied last frame, and its source
@@ -171,7 +176,8 @@ class Mapper:
         moved = last is None or math.hypot(self.pose[0] - last[0], self.pose[1] - last[1]) > 0.7 or \
             abs((self.pose[2] - last[2] + 180) % 360 - 180) > 4 or self.frames % 10 == 0
         if moved:
-            self.grid.insert_scan(self.pose, scan, open_beyond=self.maze_size_cm, min_visible=self.min_visible_cm)
+            self.grid.insert_scan(self.pose, scan, open_beyond=self.maze_size_cm, min_visible=self.min_visible_cm,
+                                  mark_outside=self.extent_outside)
             self._last_insert = self.pose
         if math.hypot(self.pose[0] - self.route[-1][0], self.pose[1] - self.route[-1][1]) > 0.5 or \
                 abs((self.pose[2] - self.route[-1][2] + 180) % 360 - 180) > 5:

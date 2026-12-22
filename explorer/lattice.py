@@ -15,6 +15,7 @@ walls, so corridors run along headings 0/90/180/270.
 Returns a list of actions [("turn", deg) | ("move", cm)], cm negative = reverse.
 """
 import heapq
+import os
 import math
 
 import cv2
@@ -26,12 +27,17 @@ N_HEAD = 8
 STEP_DEG = 360 / N_HEAD
 TURN_COST = 1.5          # per 45 deg turn (cm-equivalent): turning costs time and risks scraping
 BACK_COST = 1.6          # per cm reversing (blind, slower to trust)
+BESIDE_WALL_BACK_X = 1.0  # extra cost for reversing beside a wall: off - the 'drag' seen live was a
+                          # steering bug in drive.straight (fixed 21 Dec), not the wall
 UNKNOWN_COST = 3.0       # per cm over floor not yet seen (allowed forward only)
+WALL_COST = float(os.environ.get("NANO_WALL_COST", 3.0))   # extra per cm with the side about to touch a wall...
+WALL_FALLOFF = 1.5       # ...fading over this many cm of extra room
 # Margins between the footprint and mapped walls; negative = the tank may brush the wall. The
 # tracks slide along a wall they brush, so the planner allows a little less contact than the
 # simulator does (tank_shape.SIDE_SLACK 0.35 / END_SLACK 0.15), keeping 1 mm in reserve.
 MARGIN = -0.05           # cm at the front and back
 SIDE_MARGIN = -0.25      # cm at the sides
+BACK_SEEN_GROW_CM = 1.0   # reversing: floor this close to camera-seen free floor counts as seen
 USE_SUSPECT = False      # treat grid.suspect as walls: off, it blocked floor that was really free (21 Dec sim)
 UNKNOWN_TURN_COST = 4.0  # extra per 45 deg turn that sweeps over floor not yet seen
 TIGHT_EXTRA = 0.5        # a turn with less spare room than this around the swing circle is 'tight'
@@ -106,11 +112,17 @@ class LatticePlanner:
             o = o | ((sus[self.r0:self.r1, self.c0:self.c1] > 0) & ~grid.free_mask()[self.r0:self.r1, self.c0:self.c1]
                      & ~(grid.seen_from[self.r0:self.r1, self.c0:self.c1] > 0)).astype(np.uint8)
         self.free = grid.free_mask()[self.r0:self.r1, self.c0:self.c1]
+        cs = getattr(grid, "cam_seen_free", None)
+        self.cam_free = (cs[self.r0:self.r1, self.c0:self.c1] & self.free) if cs is not None else self.free
         self.known = seen[self.r0:self.r1, self.c0:self.c1]
         # configuration-space obstacles per heading: pivot cells where the footprint hits a wall
         self.blocked = [cv2.dilate(o, _footprint_kernel(k, res, margin, side_margin)) > 0 for k in range(N_HEAD)]
         swing = math.hypot(tank_shape.HALF_L + margin, tank_shape.HALF_W + side_margin)
         dist = cv2.distanceTransform((o == 0).astype(np.uint8), cv2.DIST_L2, 5) * res
+        # keep off the walls: extra cost per cm rising as the pivot nears a wall, so routes run down
+        # the middle of corridors (shortest paths hugged walls, and pressed against a wall nearly every
+        # turn was blocked - sim_hard seed 4, 21 Dec)
+        self.wall_cost = WALL_COST * np.exp(-np.maximum(0.0, dist - (tank_shape.HALF_W + 0.5)) / WALL_FALLOFF)
         self.can_spin = dist >= swing                          # room for a full spin (look-around)
         # a 45 deg turn is allowed where the wedge it sweeps is on seen-free floor
         # Walls block a turn. Unknown floor doesn't (at a corridor end the side openings stay unknown
@@ -124,6 +136,9 @@ class LatticePlanner:
                 self.turn_blocked[(k, d)] = cv2.dilate(o, kern) > 0
                 self.turn_unknown[(k, d)] = cv2.dilate(unk, kern) > 0
         self.tight = dist < swing + TIGHT_EXTRA
+        # reversing with a side against a wall drags that track and swings the tank (live 21 Dec:
+        # 57 deg over 9 cm): costs BESIDE_WALL_BACK_X more where the pivot is that close to a wall
+        self.beside_wall = dist < tank_shape.HALF_W + 0.6
         self.res = res
 
     # --- coordinates -------------------------------------------------------------------------
@@ -157,22 +172,27 @@ class LatticePlanner:
         return self.inside(r, c) and bool(self.can_spin[r, c])
 
     # --- search ------------------------------------------------------------------------------
-    def plan_to_mask(self, pose, goal_mask, max_expand=80000, no_turns=()):
+    def plan_to_mask(self, pose, goal_mask, max_expand=80000, no_turns=(), back_track=None):
         """Cheapest plan to put the pivot on any cell of goal_mask (full-grid bool array).
         Returns (actions, (x, y) of the cell reached) or (None, None)."""
         # goal_mask: (n, n) = any heading, or (8, n, n) = per heading (arrive facing a given way)
         gm = goal_mask[..., self.r0:self.r1, self.c0:self.c1]
         if not gm.any():
             return None, None
-        return self.plan(pose, None, max_expand=max_expand, no_turns=no_turns, goal_cells_mask=gm)
+        return self.plan(pose, None, max_expand=max_expand, no_turns=no_turns, goal_cells_mask=gm, back_track=back_track)
 
-    def plan(self, pose, goal, goal_r_cm=3.0, max_expand=80000, no_turns=(), goal_heading=None, goal_cells_mask=None):
+    def plan(self, pose, goal, goal_r_cm=3.0, max_expand=80000, no_turns=(), goal_heading=None, goal_cells_mask=None,
+             back_track=None):
+        """back_track: pivot points (x, y, heading) the tank drove through FORWARD since its last real
+        turn. Reversing is allowed only back onto them at the same heading: that ground is known clear
+        because the tank was just there. (Floor merely marked free behind the tank was never seen - the
+        camera looks forward - and a reverse into it bumped a wall live, 21 Dec.) None = old rule."""
         """A* from a camera pose (x, y, heading) to within goal_r of goal (x, y): the pivot gets
         there. Returns a list of actions, or None."""
         px, py = tank_shape.pivot(pose)
         r, c = self.cell(px, py)
         if not self.inside(r, c):
-            return None
+            return (None, None) if goal_cells_mask is not None else None
         k0 = int(round(pose[2] / STEP_DEG)) % N_HEAD
         if goal_cells_mask is not None:
             gr = gc = None
@@ -192,6 +212,27 @@ class LatticePlanner:
             for dr_ in range(-rad, rad + 1):
                 for dc_ in range(-rad, rad + 1):
                     banned.add((br_ + dr_, bc_ + dc_, bk, bd))
+        back_ok = None
+        if back_track is not None:
+            # also floor the camera has seen free, with the tank's whole footprint on it - never floor
+            # only assumed free (the footprint area at the start, which bumped a wall live)
+            if not hasattr(self, "back_seen"):
+                # the strip along a wall is never marked camera-seen (the seen floor stops just short
+                # of the wall), so a footprint beside a wall always failed: pressed against a side
+                # wall the tank could not reverse in any new heading to re-centre (sim_hard seed 19,
+                # 21 Dec: quit at a dead end after 29 s). Floor within BACK_SEEN_GROW_CM of seen floor counts.
+                rad = max(1, int(round(BACK_SEEN_GROW_CM / self.res)))
+                grow = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1))
+                notcam = (cv2.dilate(self.cam_free.astype(np.uint8), grow) == 0).astype(np.uint8)
+                self.back_seen = [cv2.dilate(notcam, _footprint_kernel(kk, self.res, 0.0, 0.0)) == 0
+                                  for kk in range(N_HEAD)]
+            back_ok = np.zeros((N_HEAD,) + self.blocked[0].shape, bool)
+            rad = max(1, int(round(0.75 / self.res)))
+            for bx, by, bh in back_track:
+                br_, bc_ = self.cell(bx, by)
+                kk = int(round(bh / STEP_DEG)) % N_HEAD
+                if self.inside(br_, bc_):
+                    back_ok[kk, max(0, br_ - rad):br_ + rad + 1, max(0, bc_ - rad):bc_ + rad + 1] = True
         start = (r, c, k0)
         g_cost = {start: 0.0}
         prev = {}
@@ -219,12 +260,15 @@ class LatticePlanner:
             # forward
             fr, fc = rr + dr, cc + dc
             if self.inside(fr, fc) and not self.blocked[k][fr, fc]:
-                cost = step_cm * (1.0 if self.free[fr, fc] else UNKNOWN_COST)
+                cost = step_cm * ((1.0 if self.free[fr, fc] else UNKNOWN_COST) + self.wall_cost[fr, fc])
                 nxt.append(((fr, fc, k), cost, ("move", step_cm)))
             # backward, only over seen-free floor
             br, bc = rr - dr, cc - dc
-            if self.inside(br, bc) and not self.blocked[k][br, bc] and self.free[br, bc]:
-                nxt.append(((br, bc, k), step_cm * BACK_COST, ("move", -step_cm)))
+            if self.inside(br, bc) and not self.blocked[k][br, bc] and self.free[br, bc] and \
+                    (back_ok is None or back_ok[k, br, bc] or self.back_seen[k][br, bc]):
+                cost = step_cm * (BACK_COST * (BESIDE_WALL_BACK_X if self.beside_wall[rr, cc] else 1.0)
+                                  + self.wall_cost[br, bc])
+                nxt.append(((br, bc, k), cost, ("move", -step_cm)))
             # turn in place by 45 deg, where the wedge the footprint sweeps is on seen-free floor
             if True:
                 for d in (1, -1):

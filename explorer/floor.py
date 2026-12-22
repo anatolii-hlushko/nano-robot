@@ -24,8 +24,14 @@ class FloorModel:
     (conservative: the explorer drives closer to resolve doubt).
     """
 
-    def __init__(self, thresh=3.5, edge_thresh=18.0, max_clusters=3):
+    def __init__(self, thresh=3.5, edge_thresh=18.0, max_clusters=3, tint=True, tint_thresh=6.0,
+                 light_range=(-3.0, 55.0)):
         self.thresh = thresh
+        # Tint cue: floor farther away catches more light (glare by day, lamp light by night) and was
+        # read as wall ~14-20 cm out (21 Dec recordings). A pixel whose colour tint (Lab a/b) matches
+        # the floor counts as floor even when its brightness differs by light_range.
+        self.tint, self.tint_thresh, self.light_range = tint, tint_thresh, light_range
+        self.min_tint_chroma = 8.0
         self.edge_thresh = edge_thresh   # vertical-gradient strength that marks a wall/floor boundary
         self.max_clusters = max_clusters
         self.clusters = []               # list of (mean, inverse covariance)
@@ -93,7 +99,23 @@ class FloorModel:
             lab = lab_all - mean
             d2 = np.minimum(d2, np.einsum("ij,jk,ik->i", lab, icov, lab))
         d2 = d2.reshape(small.shape[:2])
-        m = (d2 < self.thresh ** 2).astype(np.uint8)
+        m = (d2 < self.thresh ** 2)
+        # the floor's own colour strength: with almost none (dim light), tint can't tell floor from
+        # walls (old-maze night photos: chroma 2-5 vs 9-15 in the wide maze by day and night)
+        chroma = max(float(np.hypot(mn[1] - 128, mn[2] - 128)) for mn, _ in self.clusters) if self.clusters else 0.0
+        if self.tint and chroma >= self.min_tint_chroma:
+            ok = np.zeros(lab_all.shape[0], bool)
+            for mean, icov in self.clusters:
+                cov = np.linalg.inv(icov)
+                ab_icov = np.linalg.inv(cov[1:, 1:])
+                d = lab_all[:, 1:] - mean[1:]
+                t2 = np.einsum("ij,jk,ik->i", d, ab_icov, d)
+                dl = lab_all[:, 0] - mean[0]
+                ok |= (t2 < self.tint_thresh ** 2) & (dl > self.light_range[0]) & (dl < self.light_range[1])
+            tint_ok = ok.reshape(small.shape[:2])
+        else:
+            tint_ok = None
+        m = m.astype(np.uint8)
         # Second cue: a strong, mostly horizontal edge (the foot of a wall, a block seam). Wood grain is
         # fine and low-contrast after blurring, so it stays below the threshold.
         gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0).astype(np.float32)
@@ -102,6 +124,16 @@ class FloorModel:
         edge = ((gy > self.edge_thresh) & (gy > gx)).astype(np.uint8)
         edge = cv2.dilate(edge, np.ones((5, 3), np.uint8))
         m[edge > 0] = 0
+        if tint_ok is not None:
+            # tint-only pixels count only where they join the floor at the bottom of the picture
+            # without crossing an edge: lamp-lit or faded walls can share the floor's tint, and the
+            # wall's foot (a strong horizontal edge) stops the floor from spreading up into them
+            both = ((m > 0) | tint_ok) & (edge == 0)
+            n, lab = cv2.connectedComponents(both.astype(np.uint8), connectivity=4)
+            seeds = np.unique(lab[int(lab.shape[0] * 0.85):][m[int(lab.shape[0] * 0.85):] > 0])
+            keep = np.isin(lab, seeds[seeds > 0])
+            m = (m > 0) | (keep & tint_ok)
+            m = m.astype(np.uint8)
         m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         m = cv2.resize(m, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)

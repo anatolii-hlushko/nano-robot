@@ -71,6 +71,7 @@ class Driver:
     def __init__(self, camera, mapper, log=print):
         self.camera, self.mapper, self.log = camera, mapper, log
         self.room_ahead = False       # the camera sees the open room ahead (room_view)
+        self.recorder = None          # recorder.Recorder: saves frames and state for replay
         self.last_frame = None
         self.ws = DriveSocket()
         self.motor = MotorModel()
@@ -109,7 +110,7 @@ class Driver:
 
     def step(self):
         """Grabs the next frame and updates the map. Returns (frame, scan, odometry motion or None)."""
-        for attempt in range(3):
+        for attempt in range(10):          # up to ~15 s: the stream reconnects by itself
             try:
                 self.frame_idx, t, frame = self.camera.latest(self.frame_idx)
                 break
@@ -118,7 +119,7 @@ class Driver:
                 # rather than end the mission (21 Dec live: one stall ended a 3-minute run)
                 self.send(0, 0)
                 self.log("camera stream stalled; waiting")
-                if attempt == 2:
+                if attempt == 9:
                     raise
         dt, self.t_last = t - self.t_last, t
         hint = self.motor.predict(*self.cmd, dt)
@@ -135,19 +136,39 @@ class Driver:
         # on (21 Dec live: the opening spin marked nearly every direction outside). One sighting
         # adds 1 hit; a direction counts as outside after 3 (grid.outside_mask).
         spinning = getattr(self.mapper, "spinning", False)
-        self.room_ahead = bool(maze_size) and not spinning and room_in_view(frame, maze_size, self.mapper.cam)
+        # ...and the main floor scan (the floor colour learned during the run) must agree the floor
+        # runs on ahead: a pale block wall filling the view passed the room check in daylight
+        # (21 Dec replay), but the floor scan sees that wall right in front
+        self.room_ahead = bool(maze_size) and not spinning and \
+            self.front_range(scan, ignore_blind=False) >= 15.0 and room_in_view(frame, maze_size, self.mapper.cam)
         if self.room_ahead:
             self.mapper.grid.mark_outside_view(self.pose, hits=1)
+        if self.recorder is not None:
+            m = self.mapper.last_motion
+            try:
+                self.recorder.frame(self.frame_idx, frame, {
+                    "cam_t": round(t, 3), "cmd": [round(c, 1) for c in self.cmd],
+                    "pose": [round(v, 2) for v in self.pose], "src": self.mapper.last_source,
+                    "motion": [round(float(v), 3) for v in m] if m is not None else None,
+                    "spin": bool(spinning), "room": bool(self.room_ahead),
+                    "front": round(float(self.front_range(scan)), 1)})
+            except Exception as e:                       # never let recording stop the tank
+                self.log(f"recorder error: {e}")
+                self.recorder = None
         self.history = (self.history + [(getattr(self.mapper, "last_bottom", 1.0), self.front_range(scan))])[-10:]
         return frame, scan, motion
 
     @staticmethod
-    def front_range(scan, half_width_deg=6, blocked_share=0.6, near_cm=99.0):
+    def front_range(scan, half_width_deg=6, blocked_share=0.6, near_cm=99.0, ignore_blind=False):
         """Distance to what is straight ahead (the central +-6 deg only). A ray with range 0 saw a
         wall closer than the camera can see. Returns the typical range of the central rays when
         most of them are blocked, else 99 (open). In 7 cm corridors a slightly-off heading puts a
         side wall into the edge of the view; that must not count as a wall ahead."""
         centre = [(r, hit) for b, r, hit in scan if abs(b) <= half_width_deg]
+        if ignore_blind:
+            # trust the map for walls closer than the camera sees (range 0): the planner already
+            # checked the footprint against walls mapped from farther away
+            centre = [(r, hit) for r, hit in centre if not (hit and r <= 0)]
         if not centre:
             return 99.0
         blocked = sorted(r for r, hit in centre if hit)
@@ -165,7 +186,14 @@ class Driver:
                 pass
             time.sleep(PERIOD / 2)
 
-    def straight(self, dist_cm, speed=60, min_gap=6.0, timeout=12.0, kp=2.0, trim=0.0):
+    def wait(self, seconds=1.0):
+        """Stand still and keep processing frames (the map firms up from repeated views)."""
+        self.stop()
+        end = time.time() + seconds
+        while time.time() < end and not self.abort:
+            self.step()
+
+    def straight(self, dist_cm, speed=60, min_gap=6.0, timeout=12.0, kp=2.0, trim=0.0, trust_map=False):
         """Drives dist_cm forward (negative = backward) holding the start heading.
 
         Stops early when a wall is closer than min_gap ahead (a range of 0 means closer than the
@@ -190,7 +218,7 @@ class Driver:
             if math.hypot(x - x0, y - y0) >= abs(dist_cm):
                 reason = "distance reached"
                 break
-            if sign > 0 and self.front_range(scan) < min_gap:
+            if sign > 0 and self.front_range(scan, ignore_blind=trust_map) < min_gap:
                 reason = "wall ahead"
                 break
             if sign > 0 and self.climbing():
@@ -208,7 +236,14 @@ class Driver:
                 reason = "odometry lost"
                 break
             err = angle_diff(h0, h)                    # positive: need to turn right
-            corr = max(-25, min(25, kp * err)) * sign
+            # A tank turns by the left-minus-right speed difference the same way whether it drives
+            # forward or back, so the correction must NOT flip sign when reversing. It used to
+            # (* sign), which pushed the wrong way and spun the tank while backing up: 57 and 102 deg
+            # in the 21 Dec recordings, first blamed on a track dragging along a wall.
+            # gentler when reversing: the camera looks away from the motion, the heading reading is
+            # noisier, and full gain over-steered (21 Dec: swung +-10 deg, ended 14-20 deg off)
+            lim, gain = (25, kp) if sign > 0 else (15, kp * 0.5)
+            corr = max(-lim, min(lim, gain * err))
             self.send(sign * speed + trim + corr, sign * speed - trim - corr)
             time.sleep(max(0.0, PERIOD - 0.03))
         self.stop()

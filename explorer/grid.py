@@ -28,6 +28,9 @@ class OccupancyGrid:
         # Walls found by touch: the tank stopped against something it couldn't see (a wall end in the
         # camera's blind zone while rounding a corner). Scans never clear these.
         self.contacts = np.zeros((self.n, self.n), bool)
+        # Floor the camera has seen free at some point, unlike the tank's own footprint area, which is
+        # only assumed free (reversing onto assumed floor behind the tank bumped a wall, 21 Dec)
+        self.cam_seen_free = np.zeros((self.n, self.n), bool)
         # 'A wall is somewhere along here': rays that saw a wall closer than the camera can see. Not
         # drawn as walls (that made a fake ring in corridors); the heading-aware planner just won't
         # drive into these cells while they are unknown.
@@ -41,7 +44,8 @@ class OccupancyGrid:
         return self.x0 + col * self.res, self.y1 - row * self.res
 
     # --- updates -----------------------------------------------------------------------------
-    def insert_scan(self, pose, scan, min_visible=7.5, free_limit=30.0, robot_radius=2.5, back_offset=2.5, open_beyond=35.0):
+    def insert_scan(self, pose, scan, min_visible=7.5, free_limit=30.0, robot_radius=2.5, back_offset=2.5, open_beyond=35.0,
+                    mark_outside=True):
         """pose: camera (x, y, h). scan: [(bearing_deg, range_cm, hit)] from floor.range_scan."""
         x, y, h = pose
         free = np.zeros_like(self.logodds, np.uint8)
@@ -69,7 +73,7 @@ class OccupancyGrid:
                 continue
             looks_out = not hit or rng > open_beyond
             far = min(free_limit, extent) if looks_out else rng
-            if looks_out:
+            if looks_out and mark_outside:
                 end = open_beyond + 10.0 if not hit else min(rng, open_beyond + 10.0)
                 o_from = extent + 2.0
                 o0 = self.cell(x + dx * o_from, y + dy * o_from)
@@ -87,8 +91,11 @@ class OccupancyGrid:
         # the tank's own footprint is free floor (the camera is ~back_offset cm ahead of its centre)
         hr = math.radians(h)
         cx, cy = self.cell(x - math.sin(hr) * back_offset, y - math.cos(hr) * back_offset)
+        cam_free = free.copy()                   # floor the camera itself saw as free (not assumed)
         cv2.circle(free, (int(cx), int(cy)), int(robot_radius / self.res), 1, -1)
         free[occ > 0] = 0
+        cam_free[occ > 0] = 0
+        self.cam_seen_free[cam_free > 0] = True
         self.logodds[free > 0] += L_FREE
         self.logodds[occ > 0] += L_OCC
         np.clip(self.logodds, L_MIN, L_MAX, out=self.logodds)

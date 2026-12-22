@@ -48,7 +48,8 @@ def map_snapshot(grid, box, cell_cm=1.0):
     return rows
 
 
-def record(seed=3, open_maze=True, start=(0.0, 2.0, 0.0), every=6, maze=None, target=TARGET, box=None, label=None):
+def record(seed=3, open_maze=True, start=(0.0, 2.0, 0.0), every=6, maze=None, target=TARGET, box=None, label=None,
+           strategy="map"):
     size = math.hypot(box[2] - box[0], box[3] - box[1]) if box else 35.0
     if maze is None:
         maze = MAZE_OPEN if open_maze else MAZE
@@ -67,7 +68,11 @@ def record(seed=3, open_maze=True, start=(0.0, 2.0, 0.0), every=6, maze=None, ta
             snaps.append([len(frames) - 1, map_snapshot(mapper.grid, box)])
 
     robot._frame = tracked
-    ex = Explorer(robot, time_budget_s=600, log=lambda s: None, clock=lambda: robot.sim_time)
+    if strategy == "wall":
+        from wallfollow import WallFollower
+        ex = WallFollower(robot, time_budget_s=600, log=lambda s: None, clock=lambda: robot.sim_time)
+    else:
+        ex = Explorer(robot, time_budget_s=600, log=lambda s: None, clock=lambda: robot.sim_time)
     status = ex.run()
     snaps.append([len(frames) - 1, map_snapshot(mapper.grid, box)])
     model_path = os.path.join(HERE, "tank_model.json")
